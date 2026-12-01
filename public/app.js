@@ -150,7 +150,7 @@ map.attributionControl.setPrefix('').addAttribution('INPE · IBGE · Natural Ear
 
 const fireRenderer = L.canvas({ padding: 0.3 });
 const layers = {
-  fires: L.layerGroup(),
+  fires: L.featureGroup(),
   spread: L.layerGroup(),
   wind: L.layerGroup(),
   cities: L.layerGroup(),
@@ -196,7 +196,11 @@ function nodeSampler(key) {
   if (!g) return null;
   const lats = [...new Set(g.nodes.map((n) => n.lat))];
   const lons = [...new Set(g.nodes.map((n) => n.lon))];
-  const val = (i, j) => g.nodes[i * lons.length + j]?.[key];
+  // Flat value table (NaN = missing) so sampling allocates nothing.
+  const vals = new Float32Array(lats.length * lons.length).fill(NaN);
+  g.nodes.forEach((n, i) => {
+    if (n[key] != null) vals[i] = n[key];
+  });
   return (lat, lon) => {
     const fi = Math.min(Math.max((lat - lats[0]) / g.step, 0), lats.length - 1);
     const fj = Math.min(Math.max((lon - lons[0]) / g.step, 0), lons.length - 1);
@@ -204,14 +208,20 @@ function nodeSampler(key) {
     const j0 = Math.floor(fj);
     const i1 = Math.min(i0 + 1, lats.length - 1);
     const j1 = Math.min(j0 + 1, lons.length - 1);
+    const di = fi - i0;
+    const dj = fj - j0;
     let s = 0;
     let w = 0;
-    for (const [i, j, ww] of [[i0, j0, (1 - (fi - i0)) * (1 - (fj - j0))], [i0, j1, (1 - (fi - i0)) * (fj - j0)], [i1, j0, (fi - i0) * (1 - (fj - j0))], [i1, j1, (fi - i0) * (fj - j0)]]) {
-      const v = val(i, j);
-      if (v == null || ww === 0) continue;
+    const add = (i, j, ww) => {
+      const v = vals[i * lons.length + j];
+      if (ww === 0 || Number.isNaN(v)) return;
       s += v * ww;
       w += ww;
-    }
+    };
+    add(i0, j0, (1 - di) * (1 - dj));
+    add(i0, j1, (1 - di) * dj);
+    add(i1, j0, di * (1 - dj));
+    add(i1, j1, di * dj);
     return w ? s / w : null;
   };
 }
@@ -275,8 +285,9 @@ function buildRaster(spec, sampler) {
     return { canvas, bbox: state.bbox };
   }
   if (!sampler) return null;
-  const W = Math.min(700, Math.round((east - west) / 0.15));
-  const H = Math.min(700, Math.round((north - south) / 0.15));
+  // The source grids are 0.5° or coarser, so 0.25° pixels lose nothing.
+  const W = Math.min(480, Math.round((east - west) / 0.25));
+  const H = Math.min(480, Math.round((north - south) / 0.25));
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
@@ -464,22 +475,24 @@ async function loadFires() {
       weight: 0.6,
       fillColor: ageColor(r.ageHours),
       fillOpacity: 0.95,
-    })
-      .bindPopup(
-        `<b>${r.municipality ? `${esc(titleCase(r.municipality))} – ${esc(titleCase(r.state))}` : 'Foco ativo'}</b><br>
-         ${esc(countryPt(r.country) ?? '')}${r.biome ? ` · ${esc(r.biome)}` : ''} · ${esc(r.satellite)}<br>
-         Detectado há ${fmt(r.ageHours, 1)} h<br>
-         Potência radiativa (FRP): ${fmt(r.frp, 1)} MW · Dias sem chuva: ${fmt(r.daysNoRain)}<br>
-         Risco de fogo (INPE): ${r.fireRisk == null ? '–' : fmt(r.fireRisk * 100) + '%'}`,
-      )
-      .addTo(layers.fires);
+      row: r,
+    }).addTo(layers.fires);
   }
 }
 
+// One popup for the whole layer, built on click instead of one HTML string per fire.
+layers.fires.bindPopup(({ options: { row: r } }) =>
+  `<b>${r.municipality ? `${esc(titleCase(r.municipality))} – ${esc(titleCase(r.state))}` : 'Foco ativo'}</b><br>
+   ${esc(countryPt(r.country) ?? '')}${r.biome ? ` · ${esc(r.biome)}` : ''} · ${esc(r.satellite)}<br>
+   Detectado há ${fmt(r.ageHours, 1)} h<br>
+   Potência radiativa (FRP): ${fmt(r.frp, 1)} MW · Dias sem chuva: ${fmt(r.daysNoRain)}<br>
+   Risco de fogo (INPE): ${r.fireRisk == null ? '–' : fmt(r.fireRisk * 100) + '%'}`,
+);
+
 function drawSpread() {
   layers.spread.clearLayers();
-  // Largest clusters only, to keep the map readable.
-  const top = state.clusters.filter((c) => c.horizons.length).slice(0, 250);
+  // The API sends only the largest fronts, to keep the map readable.
+  const top = state.clusters.filter((c) => c.horizons.length);
   for (const c of top) {
     [...c.horizons].reverse().forEach((h, k) => {
       L.polygon(h.polygon, { color: '#b91c1c', weight: 1, dashArray: k === 0 ? '4 3' : null, fillColor: '#ef4444', fillOpacity: 0.08 + 0.06 * k })
@@ -1030,7 +1043,7 @@ async function refreshAll() {
     api('status'),
     api('stats'),
     api('alerts'),
-    api('clusters'),
+    api('clusters?limit=250'),
     api('predictions/ignition'),
     api('predictions/smoke'),
     api('areas'),

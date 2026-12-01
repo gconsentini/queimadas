@@ -41,7 +41,8 @@ export function createApp({ monitor, alerts, db }) {
     'GET /api/stats': () => monitor.stats(),
     'GET /api/areas': () => monitor.areas(),
     'GET /api/fires': (q) => monitor.fires({ hours: Math.min(Number(q.get('hours') ?? 24), 24 * config.fireHistoryDays), filter: q.get('filter') ?? '' }),
-    'GET /api/clusters': () => ({ clusters: monitor.clusters }),
+    // Clusters are sorted by fire power; the map only needs the largest ones.
+    'GET /api/clusters': (q) => ({ clusters: q.has('limit') ? monitor.clusters.slice(0, Math.max(0, Number(q.get('limit')) || 0)) : monitor.clusters }),
     'GET /api/grid': (q) => monitor.gridSnapshot(Math.max(-24, Math.min(Number(q.get('hours') ?? 0), 66))),
     'GET /api/locations': () => ({ locations: monitor.locationSummaries() }),
     'GET /api/predictions/ignition': () => monitor.ignition ?? { days: [] },
