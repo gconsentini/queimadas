@@ -218,13 +218,6 @@ table.cities { width: 100%; border-collapse: collapse; font-size: 12px; font-var
 .map-top > * { pointer-events: auto; }
 .map-top .seg { background: color-mix(in srgb, var(--seg) 85%, transparent); backdrop-filter: blur(6px); }
 .layers-btn { margin-left: auto; }
-.pill-alert {
-  position: absolute; left: 50%; transform: translateX(-50%); top: 44px; max-width: min(520px, 90%);
-  display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
-  box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.pill-alert .sev { width: 9px; height: 9px; border-radius: 50%; background: var(--sev); flex: none; }
-.pill-alert .when { color: var(--ink-3); }
 
 .panel { position: absolute; z-index: 600; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); padding: 12px; }
 .layers { top: 52px; right: 10px; width: 260px; display: flex; flex-direction: column; gap: 4px; }
@@ -311,7 +304,6 @@ table.cities { width: 100%; border-collapse: collapse; font-size: 12px; font-var
   .col { overflow: visible; }
   .map-top { flex-wrap: wrap; }
   .map-top .seg { overflow-x: auto; max-width: 100%; }
-  .pill-alert { display: none; }
   .detail { width: calc(100% - 20px); }
   .legend { max-width: 60%; }
   .timebar output { min-width: 0; font-size: 12px; }

@@ -1177,14 +1177,6 @@ function renderAlerts({ active }) {
       )
       .join('') || '<li class="empty">Nenhum alerta ativo.</li>';
   $('#alerts').querySelectorAll('li[data-loc]').forEach((li) => li.addEventListener('click', () => showLocation(li.dataset.loc)));
-  const top = active[0];
-  const pill = $('#top-alert');
-  pill.hidden = !top;
-  if (top) {
-    pill.style.setProperty('--sev', SEVERITY_COLORS[top.severity]);
-    pill.innerHTML = `<span class="sev"></span><b>${esc(top.title)}</b><span class="when">· ${time(top.created_at)}</span>`;
-    pill.onclick = () => showLocation(top.location_id);
-  }
 }
 
 function renderCities() {
