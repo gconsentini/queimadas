@@ -832,6 +832,10 @@ const statesByCount = () => {
     .filter((x) => x.s)
     .sort((x, y) => y.n - x.n);
 };
+// Portuguese contractions with each state's article ("pelo Pará", "na Bahia", "em Goiás").
+const GENDER = { AC: 'm', AP: 'm', AM: 'm', CE: 'm', DF: 'm', ES: 'm', MA: 'm', PA: 'm', PR: 'm', PI: 'm', RJ: 'm', RN: 'm', RS: 'm', TO: 'm', BA: 'f', PB: 'f' };
+const por = (s) => ({ m: 'pelo', f: 'pela' })[GENDER[s.uf]] ?? 'por';
+const em = (s) => ({ m: 'no', f: 'na' })[GENDER[s.uf]] ?? 'em';
 const arrow = (d) => (d > 0 ? '▲' : d < 0 ? '▼' : '');
 const pctChange = (now, before) => (before ? (100 * (now - before)) / before : null);
 const deltaText = (pct) => `<b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${arrow(pct)} ${fmt(Math.abs(pct))}%</b>`;
@@ -863,18 +867,33 @@ function renderScoreboard() {
     })
     .join('');
 
-  // Headline: direction of the change and the states driving it.
+  // Headline: direction of the change, the state with most fires and the states driving the change.
   const top = statesByCount();
-  const names = (list) => list.slice(0, 2).map((x) => x.s.name).join(' e ');
-  const risers = [...top].filter((x) => x.n > x.prev).sort((x, y) => y.n - y.prev - (x.n - x.prev));
-  const fallers = [...top].filter((x) => x.n < x.prev).sort((x, y) => x.n - x.prev - (y.n - y.prev));
-  const share = n ? (100 * top.slice(0, 2).reduce((t, x) => t + x.n, 0)) / n : 0;
-  $('#headline').innerHTML =
-    vsYesterday != null && vsYesterday >= 5 && risers.length
-      ? `Focos <em>sobem ${fmt(vsYesterday)}%</em> no Brasil, puxados por ${esc(names(risers))}`
-      : vsYesterday != null && vsYesterday <= -5 && fallers.length
-        ? `Focos <em class="cool">caem ${fmt(-vsYesterday)}%</em> no Brasil, com queda maior em ${esc(names(fallers))}`
-        : `Focos estáveis no Brasil; <em>${esc(names(top))}</em> concentram ${fmt(share)}%`;
+  const lead = top[0];
+  const leadShare = n && lead ? fmt((100 * lead.n) / n) : '0';
+  const risers = top.filter((x) => x.n > x.prev).sort((x, y) => y.n - y.prev - (x.n - x.prev)).slice(0, 2);
+  const fallers = top.filter((x) => x.n < x.prev).sort((x, y) => x.n - x.prev - (y.n - y.prev)).slice(0, 2);
+  const list = (xs, prep) => xs.map((x) => `${prep(x.s)} ${esc(x.s.name)}`).join(' e ');
+  const tail = (text) => `<span class="hl-tail">${text}</span>`;
+  let headline;
+  if (!lead) headline = 'Focos de calor no Brasil nas últimas 24 horas';
+  else if (vsYesterday != null && vsYesterday >= 5 && risers.length) {
+    const main = `Focos <em>sobem ${fmt(vsYesterday)}%</em> no Brasil`;
+    headline =
+      risers[0] === lead
+        ? `${main}, puxados ${list([lead], por)}, ${tail(`que concentra ${leadShare}%`)}`
+        : `${main}. ${tail(`${esc(lead.s.name)} lidera com ${leadShare}%; alta puxada ${list(risers, por)}`)}`;
+  } else if (vsYesterday != null && vsYesterday <= -5 && fallers.length) {
+    const main = `Focos <em class="cool">caem ${fmt(-vsYesterday)}%</em> no Brasil`;
+    headline =
+      fallers[0] === lead
+        ? `${main}, com a maior queda ${list([lead], em)}, ${tail(`que ainda concentra ${leadShare}%`)}`
+        : `${main}. ${tail(`${esc(lead.s.name)} lidera com ${leadShare}%; queda maior ${list(fallers, em)}`)}`;
+  } else {
+    const second = top[1];
+    headline = `Focos <em>estáveis</em> no Brasil. ${tail(`${esc(lead.s.name)} lidera com ${leadShare}%${second ? `, seguido ${list([second], por)}` : ''}`)}`;
+  }
+  $('#headline').innerHTML = headline;
   const fronts = state.stats?.last24h?.clusters;
   const biggest = state.clusters.find((c) => c.country === 'Brasil' && c.municipality);
   $('#sb-dek').innerHTML = [

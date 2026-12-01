@@ -128,6 +128,7 @@ button { font: inherit; color: inherit; }
 .headline { font: 400 24px/1.2 var(--serif); text-align: center; margin: 0 0 6px; text-wrap: balance; }
 .headline em { font-style: normal; color: var(--accent); }
 .headline em.cool { color: var(--cool); }
+.headline .hl-tail { display: block; color: var(--ink-2); font-size: 0.78em; margin-top: 2px; }
 .dek { text-align: center; color: var(--ink-3); font-size: 12px; margin: 0; text-wrap: balance; }
 .dek b { color: var(--ink); font-weight: 600; }
 
