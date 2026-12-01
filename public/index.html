@@ -13,9 +13,17 @@
       <span class="logo" aria-hidden="true">🔥</span>
       <div>
         <h1>Queimadas Monitor</h1>
-        <p class="sub">Fires, smoke &amp; air quality in the Brazilian Amazon</p>
+        <p class="sub">Fires, smoke &amp; air quality in the Amazon, Brazil and Latin America</p>
       </div>
     </div>
+    <label class="region-pick">Region
+      <select id="region" aria-label="Region">
+        <option value="amazon">Legal Amazon</option>
+        <option value="brazil">Brazil</option>
+        <option value="south-america" selected>South America</option>
+        <option value="latin-america">Latin America</option>
+      </select>
+    </label>
     <div class="status" id="status">Loading…</div>
     <button class="btn" id="notify-btn" type="button">🔔 Enable notifications</button>
   </header>
@@ -37,10 +45,10 @@
 
       <section class="card">
         <h2>Air quality by city</h2>
-        <table class="cities" id="cities">
+        <div class="table-scroll"><table class="cities" id="cities">
           <thead><tr><th>City</th><th>AQI now</th><th>Max 48h</th><th>Smoke model</th></tr></thead>
           <tbody></tbody>
-        </table>
+        </table></div>
       </section>
 
       <section class="card">
@@ -49,13 +57,16 @@
       </section>
 
       <section class="card">
-        <h2>Top states (24h)</h2>
+        <h2>Detections by country (24h)</h2>
+        <div id="countries"></div>
+        <h3>Brazilian states</h3>
         <div id="states"></div>
+        <p class="note" id="coverage-note"></p>
       </section>
 
       <section class="card about">
         <h2>Sources</h2>
-        <p>Hotspots: <a href="https://terrabrasilis.dpi.inpe.br/queimadas/portal/" target="_blank" rel="noopener">INPE Programa Queimadas</a>.
+        <p>Hotspots: <a href="https://terrabrasilis.dpi.inpe.br/queimadas/portal/" target="_blank" rel="noopener">INPE Programa Queimadas</a> (South America) and <a href="https://firms.modaps.eosdis.nasa.gov/" target="_blank" rel="noopener">NASA FIRMS</a> (Mexico, Central America &amp; Caribbean, when configured).
           Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
           Air quality: CAMS forecast via Open-Meteo. Spread, ignition and smoke forecasts are this app's own models.
           They are experimental and do not replace official warnings from the civil defence (Defesa Civil).</p>
@@ -74,9 +85,8 @@
             <option value="24" selected>last 24h</option>
             <option value="72">last 3 days</option>
           </select>
-          <select id="fire-biome" aria-label="Biome">
-            <option value="Amazônia" selected>Amazon biome</option>
-            <option value="">All biomes</option>
+          <select id="fire-filter" aria-label="Country or biome">
+            <option value="" selected>All countries</option>
           </select>
         </div>
         <label><input type="checkbox" data-layer="spread" checked /> Spread forecast (6/12/24h)</label>

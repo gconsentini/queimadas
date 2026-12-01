@@ -68,7 +68,11 @@ h3 { font-size: 12px; color: var(--ink-3); margin: 14px 0 6px; font-weight: 600;
 .brand { display: flex; gap: 10px; align-items: center; }
 .logo { font-size: 26px; }
 .sub { margin: 0; color: var(--ink-3); font-size: 12px; }
-.status { margin-left: auto; color: var(--ink-3); font-size: 12px; text-align: right; }
+.region-pick { margin-left: auto; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--ink-3); }
+.region-pick select { font: inherit; font-size: 13px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); }
+.table-scroll { max-height: 360px; overflow-y: auto; }
+.cities thead th { position: sticky; top: 0; background: var(--surface); }
+.status { color: var(--ink-3); font-size: 12px; text-align: right; }
 .btn {
   border: 1px solid var(--border); background: var(--surface-2); color: var(--ink);
   border-radius: 8px; padding: 6px 10px; font: inherit; cursor: pointer; white-space: nowrap;
@@ -164,4 +168,6 @@ table.cities { width: 100%; border-collapse: collapse; font-size: 12px; font-var
   .detail { width: calc(100% - 24px); }
   .timebar input { width: 140px; }
   .status { display: none; }
+  .region-pick { margin-left: auto; }
+  .brand .sub { display: none; }
 }

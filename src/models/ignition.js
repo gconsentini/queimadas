@@ -270,7 +270,7 @@ export function forecastIgnition(hotspots, field, now = new Date(), { bbox = con
 
   // Complete past days usable as targets (need the previous day + weather).
   const fullDays = [];
-  for (let t = 1; t < T - 1; t++) if (field.nodeDaily(0, dayStart(t))) fullDays.push(t);
+  for (let t = 1; t < T - 1; t++) if (field.nodeDaily(field.sampleNode, dayStart(t))) fullDays.push(t);
 
   let metrics = null;
   if (fullDays.length >= 2) {
@@ -307,13 +307,15 @@ export function forecastIgnition(hotspots, field, now = new Date(), { bbox = con
 
   const days = [];
   for (let t = T - 1; t <= T + 1; t++) {
-    if (!field.nodeDaily(0, dayStart(t))) break;
+    if (!field.nodeDaily(field.sampleNode, dayStart(t))) break;
     const { X, danger } = featuresFor(t, extCounts);
-    const probs = X.map((x) => predict(beta, x));
+    // The model is only trained near recent fire activity; elsewhere it would just
+    // return its intercept, so those cells get no prediction.
+    const probs = X.map((x, k) => (active[k] ? predict(beta, x) : 0));
     if (t >= T) extCounts[t] = probs.map((p) => p * meanFireCount);
     const cells = [];
     for (let k = 0; k < size; k++) {
-      if (probs[k] < 0.02 && danger[k] < 0.4) continue;
+      if (probs[k] < 0.02) continue; // keep the payload small; the map treats missing cells as ~0
       const [lat, lon] = grid.center(Math.floor(k / grid.cols), k % grid.cols);
       cells.push([+lat.toFixed(3), +lon.toFixed(3), +probs[k].toFixed(3), +danger[k].toFixed(2)]);
     }

@@ -41,7 +41,7 @@ export function createApp({ monitor, alerts, db }) {
   const routes = {
     'GET /api/status': () => monitor.status(),
     'GET /api/stats': () => monitor.stats(),
-    'GET /api/fires': (q) => monitor.fires({ hours: Math.min(Number(q.get('hours') ?? 24), 24 * config.fireHistoryDays), biome: q.get('biome') || undefined }),
+    'GET /api/fires': (q) => monitor.fires({ hours: Math.min(Number(q.get('hours') ?? 24), 24 * config.fireHistoryDays), filter: q.get('filter') ?? '' }),
     'GET /api/clusters': () => ({ clusters: monitor.clusters }),
     'GET /api/grid': (q) => monitor.gridSnapshot(Math.max(-24, Math.min(Number(q.get('hours') ?? 0), 66))),
     'GET /api/locations': () => ({ locations: monitor.locationSummaries() }),

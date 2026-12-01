@@ -1,7 +1,13 @@
 # 🔥 Queimadas Monitor
 
 Real-time monitoring, short-term prediction and air-quality alerts for the fires
-(*queimadas*) burning in the Brazilian Amazon, on an interactive map.
+(*queimadas*) burning in the Amazon, the rest of Brazil and Latin America, on an interactive map.
+
+**Coverage:**
+- **South America:** every country, from INPE's continental hotspot files. No key needed.
+- **Mexico, Central America and the Caribbean:** NASA FIRMS. Optional; needs a free `FIRMS_MAP_KEY`.
+- **Weather and air quality:** the whole of Latin America, plus 82 monitored cities. These are Amazon fire-frontier towns, all Brazilian state capitals and major Latin American cities.
+- **Region switcher:** jumps between the Legal Amazon, Brazil, South America and Latin America. Fires can be filtered by country or by Brazilian biome.
 
 - **Live data:** satellite fire hotspots, weather, wind (surface and smoke-transport level) and air quality (AQI, PM2.5, CO, aerosol optical depth).
 - **Predictions:**
@@ -11,7 +17,7 @@ Real-time monitoring, short-term prediction and air-quality alerts for the fires
 - **Alerts:** bad air quality now or in the forecast, fast-rising AQI, incoming smoke plumes and fires close to cities. They show in the app, as browser notifications and through an optional Slack/Discord webhook.
 - **Watch points:** click anywhere on the map to receive alerts for that place.
 
-No API keys and no npm dependencies are needed. It runs on Node.js ≥ 22.5 only (it uses the built-in `fetch`, `node:sqlite` and `node:test`).
+No npm dependencies are needed. It runs on Node.js ≥ 22.5 only (it uses the built-in `fetch`, `node:sqlite` and `node:test`). No API keys are needed either; the only optional one is NASA FIRMS, for fires north of South America.
 
 ## Quick start
 
@@ -19,9 +25,13 @@ No API keys and no npm dependencies are needed. It runs on Node.js ≥ 22.5 only
 git clone git@github.com:gconsentini/queimadas.git
 cd queimadas
 npm start            # http://localhost:3000
+
+# optional: add Mexico, Central America & Caribbean fires (free key:
+# https://firms.modaps.eosdis.nasa.gov/api/map_key/)
+FIRMS_MAP_KEY=your_key npm start
 ```
 
-The first data load takes about 15 seconds. Then:
+The first start takes about 2 minutes, because weather is fetched for the whole continent at a pace that respects Open-Meteo's per-minute limit. Weather and air-quality grids are cached in `data/cache/`, so later restarts are instant. Then:
 
 ```bash
 npm test             # offline unit tests for the models and the alert engine
@@ -37,11 +47,14 @@ docker build -t queimadas . && docker run -p 3000:3000 -v queimadas-data:/app/da
 
 | Data | Source | Refresh |
 |---|---|---|
-| Fire hotspots (all satellites, with FRP, biome, days without rain and fire risk) | [INPE – Programa Queimadas](https://terrabrasilis.dpi.inpe.br/queimadas/portal/), daily CSVs | 15 min |
-| Weather: temperature, humidity, precipitation, wind at 10 m and 850 hPa (past 6 days + 3-day forecast) | [Open-Meteo](https://open-meteo.com/en/docs) | 3 h |
-| Air quality: US AQI, PM2.5, PM10, CO, aerosol optical depth (CAMS forecast) | [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) | 1 h (cities) and 3 h (grid) |
+| Fire hotspots, South America (all satellites, with FRP, country, biome, days without rain and fire risk) | [INPE – Programa Queimadas](https://terrabrasilis.dpi.inpe.br/queimadas/portal/), daily `America_Sul` CSVs | 15 min |
+| Fire hotspots, Mexico, Central America and Caribbean (VIIRS NOAA-20/21, MODIS) | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/api/area/), optional | 15 min |
+| Weather: temperature, humidity, precipitation, wind at 10 m and 850 hPa (past 6 days + 3-day forecast) | [Open-Meteo](https://open-meteo.com/en/docs) | 6 h |
+| Air quality: US AQI, PM2.5, PM10, CO, aerosol optical depth (CAMS forecast) | [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) | 1 h (cities) and 6 h (grid) |
 
-Weather and air quality are sampled on a 2° grid over the Legal Amazon, plus 26 cities and any user watch points. The models run on a 0.5° grid.
+Weather and air quality are sampled on a 2.5° grid over Latin America. Only land nodes are fetched: 476 of 1,224, chosen with a bundled elevation mask, [`src/data/`](src/data). Cities and user watch points are fetched on top of that. The models run on a 0.5° grid.
+
+Where the two fire sources overlap, INPE is used south of the Panama–Colombia border and FIRMS north of it.
 
 ## Prediction models
 
@@ -65,7 +78,9 @@ A logistic regression is **retrained on every refresh** from the last 7 days of 
 - weather danger;
 - interactions between those terms.
 
-The model is **back-tested** on yesterday, using only earlier days for training. Its AUC and hit rate are shown in the app next to a persistence baseline ("burned yesterday ⇒ burns today"), so you can see whether weather and wind add skill. In a first live run the model scored an AUC of 0.957 against 0.926 for the baseline.
+The model is **back-tested** on yesterday, using only earlier days for training. Its AUC and hit rate are shown in the app next to a persistence baseline ("burned yesterday ⇒ burns today"), so you can see whether weather and wind add skill. In a first live run over South America, the model scored an AUC of 0.904 against 0.871 for the baseline.
+
+Predictions are only made within about 110 km of fire activity in the past week, because that is where the model is trained.
 
 ### 3. Fire spread ([`spread.js`](src/models/spread.js))
 Hotspots are clustered into fire events, and each event is projected as an elliptical fire front at 6, 12 and 24 hours:
@@ -105,13 +120,16 @@ Alerts are stored in SQLite and de-duplicated per kind and location. A new alert
 |---|---|---|
 | `PORT` | `3000` | |
 | `DB_PATH` | `data/queimadas.db` | SQLite file |
+| `DOMAIN` | `latin-america` | Monitored area: `amazon`, `brazil`, `south-america` or `latin-america` |
+| `FIRMS_MAP_KEY` | – | NASA FIRMS key, to add Mexico, Central America and the Caribbean |
+| `CACHE_DIR` | `data/cache` | Disk cache for the weather and air-quality grids |
 | `ALERT_WEBHOOK_URL` | – | Slack/Discord/Mattermost-compatible webhook for new alerts |
 | `ALERT_AQI_THRESHOLD` | `101` | AQI threshold for the monitored cities |
-| `GRID_STEP` / `RISK_STEP` | `2` / `0.5` | Weather grid / model grid resolution in degrees |
+| `GRID_STEP` / `RISK_STEP` | `2.5` / `0.5` | Weather grid / model grid resolution in degrees |
 | `FIRE_HISTORY_DAYS` | `7` | Days of hotspots used for the map and for training |
-| `REFRESH_FIRES_MIN` / `REFRESH_WEATHER_MIN` / `REFRESH_AIR_MIN` | `15` / `180` / `60` | Refresh intervals |
+| `REFRESH_FIRES_MIN` / `REFRESH_WEATHER_MIN` / `REFRESH_AIR_MIN` | `15` / `360` / `60` | Refresh intervals |
 
-The defaults use about 4,000 Open-Meteo calls a day, within the free tier (10,000 a day) for non-commercial use.
+The defaults use about 6,000 Open-Meteo calls a day, within the free tier (10,000 a day) for non-commercial use. A built-in limiter keeps requests under the 600-per-minute cap.
 
 ## API
 
@@ -119,7 +137,7 @@ The defaults use about 4,000 Open-Meteo calls a day, within the free tier (10,00
 |---|---|
 | `GET /api/status` | Last refresh times and errors |
 | `GET /api/stats` | Detections per day, by state and by biome |
-| `GET /api/fires?hours=24&biome=Amazônia` | Hotspots (compact rows) |
+| `GET /api/fires?hours=24&filter=country:Bolivia` | Hotspots, collapsed to one per pixel per day. `filter` takes `country:<name>` or `biome:<name>` |
 | `GET /api/clusters` | Fire clusters with spread forecasts |
 | `GET /api/grid?hours=0` | Weather, wind, danger and air quality on the grid, at +N hours |
 | `GET /api/locations` | Cities and watch points: AQI now, 48 h forecast, smoke series, history |
@@ -135,7 +153,8 @@ The defaults use about 4,000 Open-Meteo calls a day, within the free tier (10,00
 src/
   server.js            HTTP server, REST API, SSE, static files
   monitor.js           refresh scheduling, model runs, read models
-  sources/             INPE and Open-Meteo clients
+  sources/             INPE, NASA FIRMS and Open-Meteo clients
+  data/                bundled elevation grid used as a land mask
   models/              fire danger, clustering, spread, ignition, smoke
   alerts/engine.js     alert rules, de-duplication, webhook
 public/                Leaflet map front end (no build step)

@@ -65,7 +65,7 @@ const state = {
 
 // ---------------------------------------------------------------- map
 
-const map = L.map('map', { preferCanvas: true, zoomControl: false, worldCopyJump: false }).setView([-6.5, -58], 5);
+const map = L.map('map', { preferCanvas: true, zoomControl: false, worldCopyJump: false }).setView([-15, -60], 4);
 L.control.zoom({ position: 'bottomright' }).addTo(map);
 const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const basemap = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? 'Dark' : 'Light'}_Gray_Base/MapServer/tile/{z}/{y}/{x}`;
@@ -94,8 +94,9 @@ function drawField() {
   const sampler = fieldSampler(state.field);
   if (!sampler) return renderLegend();
   const { south, north, west, east } = state.bbox;
-  const W = 320;
-  const H = 260;
+  // ~0.15° per pixel, capped so large domains stay fast.
+  const W = Math.min(640, Math.round((east - west) / 0.15));
+  const H = Math.min(640, Math.round((north - south) / 0.15));
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -237,8 +238,8 @@ const ageColor = (h) => (h <= 3 ? '#fde047' : h <= 12 ? '#fb923c' : h <= 24 ? '#
 
 async function loadFires() {
   const hours = $('#fire-hours').value;
-  const biome = $('#fire-biome').value;
-  const data = await api(`fires?hours=${hours}&biome=${encodeURIComponent(biome)}`);
+  const filter = $('#fire-filter').value;
+  const data = await api(`fires?hours=${hours}&filter=${encodeURIComponent(filter)}`);
   layers.fires.clearLayers();
   const col = Object.fromEntries(data.columns.map((c, i) => [c, i]));
   for (const r of data.rows) {
@@ -252,8 +253,8 @@ async function loadFires() {
       fillOpacity: 0.9,
     })
       .bindPopup(
-        `<b>${esc(titleCase(r[col.municipality]))} – ${esc(titleCase(r[col.state]))}</b><br>
-         ${esc(r[col.biome])} · ${esc(r[col.satellite])}<br>
+        `<b>${r[col.municipality] ? `${esc(titleCase(r[col.municipality]))} – ${esc(titleCase(r[col.state]))}` : 'Active fire'}</b><br>
+         ${esc(r[col.country] ?? '')}${r[col.biome] ? ` · ${esc(r[col.biome])}` : ''} · ${esc(r[col.satellite])}<br>
          Detected ${fmt(r[col.ageHours], 1)} h ago<br>
          FRP: ${fmt(r[col.frp], 1)} MW · Days without rain: ${fmt(r[col.daysNoRain])}<br>
          INPE fire risk: ${r[col.fireRisk] == null ? '–' : fmt(r[col.fireRisk] * 100) + '%'}`,
@@ -286,8 +287,9 @@ function clusterPopup(c) {
   const rows = c.horizons
     .map((h) => `<tr><td>+${h.hours}h</td><td>${fmt(h.headKm, 1)} km</td><td>${fmt(h.windKmh)} km/h from ${compass(h.windFrom)}</td><td>${fmt(h.danger, 2)}</td></tr>`)
     .join('');
-  return `<b>Fire cluster – ${esc(titleCase(c.municipality))}/${esc(titleCase(c.state))}</b><br>
-    ${c.detections} detections · ${fmt(c.frp)} MW · ${esc(c.biome)}<br>
+  const where = c.municipality ? `${esc(titleCase(c.municipality))}/${esc(titleCase(c.state))}` : esc(c.country ?? '');
+  return `<b>Fire cluster – ${where}</b><br>
+    ${c.detections} detections · ${fmt(c.frp)} MW${c.biome ? ` · ${esc(c.biome)}` : ''}<br>
     Last seen ${new Date(c.lastSeen).toLocaleString()}<br>
     <table style="margin-top:6px;font-size:12px"><tr><th>Horizon</th><th>Head advance</th><th>Wind</th><th>Danger</th></tr>${rows}</table>
     <small>Ellipses: projected burned area envelope (heuristic model).</small>`;
@@ -453,7 +455,7 @@ function showLocation(id) {
   map.setView([loc.lat, loc.lon], Math.max(map.getZoom(), 7));
   const now = Date.now();
   openDetail(`
-    <p class="title">${esc(loc.name)}${loc.state ? ` – ${esc(loc.state)}` : ''}</p>
+    <p class="title">${esc(loc.name)}${loc.state ? ` – ${esc(loc.state)}` : ''}${loc.country && loc.country !== 'Brasil' ? `, ${esc(loc.country)}` : ''}</p>
     <div>${aqiChip(loc.aqi)} <span class="note">${esc(loc.level?.label ?? 'No data')}</span></div>
     <dl class="kv" style="margin-top:8px">
       <dt>PM2.5</dt><dd>${fmt(loc.pm25, 1)} µg/m³</dd>
@@ -487,7 +489,7 @@ async function showPoint(lat, lon) {
   const w = p.weather;
   openDetail(`
     <p class="title">${fmt(lat, 3)}, ${fmt(lon, 3)}</p>
-    ${p.inArea ? '' : '<p class="note">Outside the monitored Legal Amazon area: values are extrapolated from the nearest grid edge.</p>'}
+    ${p.inArea ? '' : '<p class="note">Outside the monitored area: values are extrapolated from the nearest grid edge.</p>'}
     <div>${aqiChip(p.air.aqi)} <span class="note">${esc(p.air.level?.label ?? 'No data')} (CAMS, interpolated)</span></div>
     <dl class="kv" style="margin-top:8px">
       <dt>PM2.5</dt><dd>${fmt(p.air.pm25, 1)} µg/m³</dd>
@@ -504,7 +506,7 @@ async function showPoint(lat, lon) {
     <h3>US AQI forecast (CAMS)</h3>
     <div class="chart" id="c-paqi"></div>
     <h3>Nearest active fires</h3>
-    <dl class="kv">${p.nearestFires.map((c) => `<dt>${fmt(c.distanceKm)} km</dt><dd>${esc(titleCase(c.municipality))} · ${fmt(c.frp)} MW · ${c.detections} det.</dd>`).join('') || '<dd>None</dd>'}</dl>
+    <dl class="kv">${p.nearestFires.map((c) => `<dt>${fmt(c.distanceKm)} km</dt><dd>${esc(c.municipality ? titleCase(c.municipality) : c.country)} · ${fmt(c.frp)} MW · ${c.detections} det.</dd>`).join('') || '<dd>None</dd>'}</dl>
     <form class="watch-form" id="watch-form">
       <input name="name" placeholder="Name this place" required maxlength="80" aria-label="Watch point name" />
       <input name="threshold" type="number" min="1" max="500" value="101" style="max-width:64px" aria-label="AQI threshold" title="Alert when AQI reaches" />
@@ -534,12 +536,32 @@ map.on('click', (e) => showPoint(e.latlng.lat, e.latlng.lng));
 
 // ---------------------------------------------------------------- sidebar
 
+const barRows = (list, n = 8) => {
+  const max = list[0]?.count ?? 1;
+  return list
+    .slice(0, n)
+    .map((s) => `<div class="bar-row"><span>${esc(titleCase(s.name))}</span><div class="track"><div class="fill" style="width:${(100 * s.count) / max}%"></div></div><span class="n">${fmt(s.count)}</span></div>`)
+    .join('');
+};
+
+function renderFilterOptions(stats) {
+  const sel = $('#fire-filter');
+  const current = sel.value;
+  const opts = [['', 'All countries']];
+  for (const b of stats.byBiome) opts.push([`biome:${b.name}`, `Brazil – ${b.name} biome`]);
+  for (const c of stats.byCountry) if (c.name) opts.push([`country:${c.name}`, c.name === 'Brasil' ? 'Brazil (all biomes)' : c.name]);
+  sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  sel.value = opts.some(([v]) => v === current) ? current : '';
+}
+
 function renderStats(stats) {
   const amazon = stats.byBiome.find((b) => b.name === 'Amazônia')?.count ?? 0;
+  const brazil = stats.byCountry.find((b) => b.name === 'Brasil')?.count ?? 0;
+  renderFilterOptions(stats);
   $('#tiles').innerHTML = [
-    [stats.last24h.uniqueHotspots, 'unique hotspots'],
-    [amazon, 'detections in Amazon biome'],
-    [stats.last24h.clusters, 'active fire clusters'],
+    [stats.last24h.detections, 'detections, all countries'],
+    [brazil, 'in Brazil'],
+    [amazon, 'in the Amazon biome'],
   ]
     .map(([v, l]) => `<div class="tile"><div class="v">${fmt(v)}</div><div class="l">${l}</div></div>`)
     .join('');
@@ -553,12 +575,9 @@ function renderStats(stats) {
       tip: `<b>${d.day}</b>${d.day === today ? ' (so far)' : ''}<br>${fmt(d.detections)} detections, all satellites<br>${fmt(d.reference)} by reference satellite (${esc(stats.referenceSatellite)})`,
     })),
   );
-  $('#daily-note').textContent = 'All satellites, Legal Amazon bounding box. Today (faded) is partial.';
-  const max = stats.byState[0]?.count ?? 1;
-  $('#states').innerHTML = stats.byState
-    .slice(0, 8)
-    .map((s) => `<div class="bar-row"><span>${esc(titleCase(s.name))}</span><div class="track"><div class="fill" style="width:${(100 * s.count) / max}%"></div></div><span class="n">${fmt(s.count)}</span></div>`)
-    .join('');
+  $('#daily-note').textContent = `All satellites, whole monitored area. ${fmt(stats.last24h.clusters)} active fire clusters in the last 24h. Today (faded) is partial.`;
+  $('#countries').innerHTML = barRows(stats.byCountry.map((c) => ({ ...c, name: c.name === 'Brasil' ? 'Brazil' : c.name })));
+  $('#states').innerHTML = barRows(stats.byState);
 }
 
 const KIND_LABEL = { 'aqi-current': 'Air quality', 'aqi-forecast': 'Forecast', 'aqi-rising': 'Rising', 'smoke-plume': 'Smoke plume', 'fire-nearby': 'Fire nearby' };
@@ -583,7 +602,7 @@ function renderCities() {
     .map((l) => {
       const peak = Math.max(...l.forecast.map((f) => f.aqi ?? 0));
       const smoke = Math.max(0, ...l.smoke);
-      return `<tr data-id="${esc(l.id)}"><td>${esc(l.name)}${l.watchpoint ? ' ★' : ''}</td><td>${aqiChip(l.aqi)}</td><td>${aqiChip(peak || null)}</td><td>${fmt(smoke)} µg/m³</td></tr>`;
+      return `<tr data-id="${esc(l.id)}"><td>${esc(l.name)}${l.watchpoint ? ' ★' : ''}<div class="note" style="margin:0">${esc(l.country === 'Brasil' ? l.state : l.country ?? '')}</div></td><td>${aqiChip(l.aqi)}</td><td>${aqiChip(peak || null)}</td><td>${fmt(smoke)} µg/m³</td></tr>`;
     })
     .join('');
   $('#cities tbody').querySelectorAll('tr').forEach((tr) => tr.addEventListener('click', () => showLocation(tr.dataset.id)));
@@ -609,6 +628,9 @@ function renderModel(ign) {
 function renderStatus(s) {
   const t = s.updated.fires ? new Date(s.updated.fires).toLocaleTimeString() : '–';
   const errs = Object.keys(s.errors);
+  $('#coverage-note').textContent = s.firms
+    ? 'Coverage: South America (INPE) + Mexico, Central America & Caribbean (NASA FIRMS).'
+    : 'Coverage: South America (INPE). Set FIRMS_MAP_KEY on the server to add Mexico, Central America & the Caribbean.';
   $('#status').innerHTML = `Hotspots updated ${t}${errs.length ? ` · <span style="color:var(--accent)">issues: ${esc(errs.join(', '))}</span>` : ''}`;
 }
 
@@ -655,7 +677,11 @@ document.querySelectorAll('[data-layer]').forEach((cb) =>
   cb.addEventListener('change', () => (cb.checked ? layers[cb.dataset.layer].addTo(map) : layers[cb.dataset.layer].remove())),
 );
 $('#fire-hours').addEventListener('change', loadFires);
-$('#fire-biome').addEventListener('change', loadFires);
+$('#fire-filter').addEventListener('change', loadFires);
+$('#region').addEventListener('change', (e) => {
+  const r = state.regions?.[e.target.value];
+  if (r) map.flyToBounds([[r.bbox.south, r.bbox.west], [r.bbox.north, r.bbox.east]], { duration: 0.8 });
+});
 $('#wind-level').addEventListener('change', (e) => {
   state.windLevel = e.target.value;
   drawWind();
@@ -721,7 +747,13 @@ async function refreshAll() {
     api('predictions/ignition'),
     api('predictions/smoke'),
   ]);
+  const firstLoad = !state.bbox;
   state.bbox = status.config.bbox;
+  state.regions = status.config.regions;
+  if (firstLoad) {
+    const r = state.regions[$('#region').value];
+    map.fitBounds([[r.bbox.south, r.bbox.west], [r.bbox.north, r.bbox.east]]);
+  }
   state.clusters = clusters.clusters;
   state.ignition = ignition;
   state.smoke = smoke;

@@ -1,4 +1,4 @@
-// INPE "Programa Queimadas" daily hotspot files (no API key required).
+// INPE "Programa Queimadas" daily hotspot files for South America (no API key required).
 // https://terrabrasilis.dpi.inpe.br/queimadas/portal/
 import { config } from '../config.js';
 import { fetchWithRetry } from '../lib/http.js';
@@ -35,7 +35,8 @@ export function parseDailyCsv(text, bbox = config.bbox) {
       satellite: c[col.satelite],
       municipality: c[col.municipio],
       state: c[col.estado],
-      biome: c[col.bioma],
+      country: c[col.pais],
+      biome: c[col.bioma] || null,
       daysNoRain: num(c[col.numero_dias_sem_chuva]),
       precip: num(c[col.precipitacao]),
       fireRisk: num(c[col.risco_fogo]),
@@ -56,7 +57,7 @@ export async function loadHotspots(days = config.fireHistoryDays, now = new Date
   const results = await Promise.all(
     keys.map(async (key) => {
       if (key !== todayKey && dayCache.has(key)) return dayCache.get(key);
-      const text = await fetchWithRetry(`${config.sources.inpe}/focos_diario_br_${key}.csv`, { as: 'text', timeoutMs: 60000 }).catch((err) => {
+      const text = await fetchWithRetry(`${config.sources.inpe}/focos_diario_${key}.csv`, { as: 'text', timeoutMs: 60000 }).catch((err) => {
         console.warn(`[inpe] ${key}: ${err.message}`);
         return null;
       });

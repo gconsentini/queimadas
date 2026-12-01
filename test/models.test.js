@@ -147,3 +147,18 @@ test('smoke is transported downwind', () => {
   const meanLon = last.cells.reduce((a, c) => a + c[1] * c[2], 0) / last.cells.reduce((a, c) => a + c[2], 0);
   assert.ok(meanLon > -55, `plume centre ${meanLon}`);
 });
+
+test('FIRMS parsing keeps only areas INPE does not cover', async () => {
+  const { parseFirmsCsv, coveredByInpe } = await import('../src/sources/firms.js');
+  const csv = [
+    'latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,instrument,confidence,version,bright_ti5,frp,daynight',
+    '17.5,-92.1,330.1,0.4,0.4,2026-11-30,742,N20,VIIRS,n,2.0NRT,290.1,12.3,N', // Mexico
+    '8.6,-80.2,330.1,0.4,0.4,2026-11-30,1830,N21,VIIRS,n,2.0NRT,290.1,4.1,D', // Panama
+    '9.0,-67.4,330.1,0.4,0.4,2026-11-30,1830,N21,VIIRS,n,2.0NRT,290.1,4.1,D', // Venezuela (INPE)
+  ].join('\n');
+  const rows = parseFirmsCsv(csv, 'VIIRS_NOAA20_NRT', { south: -56, north: 33, west: -118, east: -34 });
+  assert.deepEqual(rows.map((r) => r.lat), [17.5, 8.6]);
+  assert.equal(rows[0].time, '2026-11-30T07:42:00Z');
+  assert.equal(rows[0].satellite, 'NOAA-20');
+  assert.ok(coveredByInpe(-10, -60) && coveredByInpe(10, -70) && !coveredByInpe(15, -88));
+});

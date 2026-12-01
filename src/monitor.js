@@ -1,7 +1,9 @@
 // Orchestrates data refreshes, model runs and alert evaluation.
-import { config, cities, aqiLevel } from './config.js';
+import { config, cities, aqiLevel, regions } from './config.js';
 import { loadHotspots, REFERENCE_SATELLITE } from './sources/inpe.js';
-import { fetchWeather, fetchAirQuality, hourIndex } from './sources/openmeteo.js';
+import { loadFirmsHotspots } from './sources/firms.js';
+import { fetchWeather, fetchAirQuality, hourIndex, landMask } from './sources/openmeteo.js';
+import { loadCache, saveCache } from './lib/diskcache.js';
 import { gridNodes, haversineKm, bilinear, inBbox } from './lib/geo.js';
 import { WeatherField } from './models/field.js';
 import { dedupeDaily, clusterHotspots } from './models/clusters.js';
@@ -50,20 +52,36 @@ export class Monitor {
 
   refreshFires() {
     return this.step('fires', async () => {
-      this.hotspots = await loadHotspots();
+      const [inpe, firms] = await Promise.all([loadHotspots(), loadFirmsHotspots()]);
+      this.hotspots = inpe.concat(firms);
     });
   }
 
-  refreshWeather() {
+  /** Fetches a gridded series for land nodes only (ocean nodes get empty series), with a disk cache. */
+  async fetchGrid(name, fetcher, maxAgeMin, force) {
+    const cacheKey = `${name}-${config.domain}-${config.gridStep}`;
+    const cached = !force && loadCache(cacheKey, maxAgeMin);
+    if (cached) return cached;
+    this.land ??= await landMask(this.grid, config.bbox);
+    const idx = this.grid.nodes.map((_, k) => k).filter((k) => this.land[k]);
+    const { times, series } = await fetcher(idx.map((k) => this.grid.nodes[k]));
+    const full = this.grid.nodes.map(() => ({}));
+    idx.forEach((k, n) => (full[k] = series[n]));
+    const out = { times, series: full };
+    saveCache(cacheKey, out);
+    return out;
+  }
+
+  refreshWeather(force = false) {
     return this.step('weather', async () => {
-      const { times, series } = await fetchWeather(this.grid.nodes);
+      const { times, series } = await this.fetchGrid('weather', fetchWeather, config.refresh.weatherMin, force);
       this.field = new WeatherField(this.grid, times, series);
     });
   }
 
-  refreshAirGrid() {
+  refreshAirGrid(force = false) {
     return this.step('airGrid', async () => {
-      this.airGrid = await fetchAirQuality(this.grid.nodes);
+      this.airGrid = await this.fetchGrid('air', fetchAirQuality, config.refresh.weatherMin, force);
     });
   }
 
@@ -107,10 +125,10 @@ export class Monitor {
 
   async refreshAll() {
     await Promise.all([this.refreshFires(), this.refreshWeather()]);
-    await this.refreshAirGrid();
     await this.refreshAirPoints();
     await this.runModels();
     await this.evaluateAlerts();
+    await this.refreshAirGrid(); // map layer only, so it goes last
   }
 
   start() {
@@ -121,8 +139,8 @@ export class Monitor {
       await this.evaluateAlerts();
     });
     every(config.refresh.weatherMin, async () => {
-      await this.refreshWeather();
-      await this.refreshAirGrid();
+      await this.refreshWeather(true);
+      await this.refreshAirGrid(true);
     });
     every(config.refresh.airMin, async () => {
       await this.refreshAirPoints();
@@ -144,25 +162,30 @@ export class Monitor {
       hotspots: this.hotspots.length,
       clusters: this.clusters.length,
       weatherHours: this.field.times.length,
-      config: { bbox: config.bbox, gridStep: config.gridStep, riskStep: config.riskStep, historyDays: config.fireHistoryDays },
+      firms: Boolean(config.firmsKey),
+      config: { domain: config.domain, bbox: config.bbox, regions, gridStep: config.gridStep, riskStep: config.riskStep, historyDays: config.fireHistoryDays },
     };
   }
 
-  fires({ hours = 24, biome } = {}) {
+  /**
+   * Hotspots for the map. Repeated detections of the same pixel on the same day
+   * (geostationary satellites see it every 10 min) are collapsed into the latest one.
+   * `filter`: '' (all), 'country:<name>' or 'biome:<name>'.
+   */
+  fires({ hours = 24, filter = '' } = {}) {
     const now = Date.now();
-    const rows = [];
-    for (const h of this.hotspots) {
-      const age = (now - Date.parse(h.time)) / H;
-      if (age > hours || (biome && h.biome !== biome)) continue;
-      rows.push([h.lat, h.lon, h.frp, +age.toFixed(1), h.satellite, h.municipality, h.state, h.biome, h.fireRisk, h.daysNoRain]);
-    }
-    return { columns: ['lat', 'lon', 'frp', 'ageHours', 'satellite', 'municipality', 'state', 'biome', 'fireRisk', 'daysNoRain'], rows };
+    const [kind, value] = filter.includes(':') ? filter.split(/:(.*)/s) : [null, null];
+    const match = (h) => !kind || (kind === 'country' ? h.country === value : kind === 'biome' ? h.biome === value : true);
+    const recent = this.hotspots.filter((h) => now - Date.parse(h.time) <= hours * H && match(h)).sort((a, b) => b.time.localeCompare(a.time));
+    const rows = dedupeDaily(recent).map((h) => [h.lat, h.lon, h.frp, +((now - Date.parse(h.time)) / H).toFixed(1), h.satellite, h.municipality, h.state, h.country, h.biome, h.fireRisk, h.daysNoRain]);
+    return { columns: ['lat', 'lon', 'frp', 'ageHours', 'satellite', 'municipality', 'state', 'country', 'biome', 'fireRisk', 'daysNoRain'], rows };
   }
 
   stats() {
     const byDay = new Map();
     const byState = new Map();
     const byBiome = new Map();
+    const byCountry = new Map();
     const now = Date.now();
     for (const h of this.hotspots) {
       const day = h.time.slice(0, 10);
@@ -171,14 +194,16 @@ export class Monitor {
       if (h.satellite === REFERENCE_SATELLITE) d.reference++;
       byDay.set(day, d);
       if (now - Date.parse(h.time) <= 24 * H) {
-        byState.set(h.state, (byState.get(h.state) ?? 0) + 1);
-        byBiome.set(h.biome, (byBiome.get(h.biome) ?? 0) + 1);
+        byCountry.set(h.country, (byCountry.get(h.country) ?? 0) + 1);
+        if (h.country === 'Brasil') byState.set(h.state, (byState.get(h.state) ?? 0) + 1);
+        if (h.biome) byBiome.set(h.biome, (byBiome.get(h.biome) ?? 0) + 1);
       }
     }
     const sorted = (m) => [...m].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }));
     return {
       days: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
-      last24h: { detections: [...byState.values()].reduce((a, b) => a + b, 0), uniqueHotspots: this.recentCount ?? 0, clusters: this.clusters.length },
+      last24h: { detections: [...byCountry.values()].reduce((a, b) => a + b, 0), uniqueHotspots: this.recentCount ?? 0, clusters: this.clusters.length },
+      byCountry: sorted(byCountry),
       byState: sorted(byState),
       byBiome: sorted(byBiome),
       referenceSatellite: REFERENCE_SATELLITE,

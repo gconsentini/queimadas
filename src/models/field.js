@@ -29,6 +29,12 @@ export class WeatherField {
     return this.times.length > 0 && this.series.length > 0;
   }
 
+  /** Index of a node that has data (ocean nodes may be empty). */
+  get sampleNode() {
+    this._sampleNode ??= Math.max(0, this.series.findIndex((s) => s.temperature_2m?.length));
+    return this._sampleNode;
+  }
+
   /** Fractional hour index for a Date, clamped to the available range. */
   hourAt(date) {
     const h = (date.getTime() - this.t0) / 3600000;
