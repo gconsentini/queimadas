@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Queimadas Monitor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">🔥</span>
+      <div>
+        <h1>Queimadas Monitor</h1>
+        <p class="sub">Fires, smoke &amp; air quality in the Brazilian Amazon</p>
+      </div>
+    </div>
+    <div class="status" id="status">Loading…</div>
+    <button class="btn" id="notify-btn" type="button">🔔 Enable notifications</button>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar" id="sidebar">
+      <section class="card">
+        <h2>Last 24 hours</h2>
+        <div class="tiles" id="tiles"></div>
+        <h3>Detections per day</h3>
+        <div id="daily-chart" class="chart"></div>
+        <p class="note" id="daily-note"></p>
+      </section>
+
+      <section class="card">
+        <h2>Alerts <span class="badge" id="alert-count">0</span></h2>
+        <ul class="alerts" id="alerts"></ul>
+      </section>
+
+      <section class="card">
+        <h2>Air quality by city</h2>
+        <table class="cities" id="cities">
+          <thead><tr><th>City</th><th>AQI now</th><th>Max 48h</th><th>Smoke model</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <h2>Prediction model</h2>
+        <div id="model"></div>
+      </section>
+
+      <section class="card">
+        <h2>Top states (24h)</h2>
+        <div id="states"></div>
+      </section>
+
+      <section class="card about">
+        <h2>Sources</h2>
+        <p>Hotspots: <a href="https://terrabrasilis.dpi.inpe.br/queimadas/portal/" target="_blank" rel="noopener">INPE Programa Queimadas</a>.
+          Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
+          Air quality: CAMS forecast via Open-Meteo. Spread, ignition and smoke forecasts are this app's own models.
+          They are experimental and do not replace official warnings from the civil defence (Defesa Civil).</p>
+      </section>
+    </aside>
+
+    <section class="mapwrap">
+      <div id="map"></div>
+
+      <div class="panel layers" id="layers">
+        <h2>Layers</h2>
+        <label><input type="checkbox" data-layer="fires" checked /> Fire hotspots</label>
+        <div class="sub-ctl">
+          <select id="fire-hours" aria-label="Hotspot window">
+            <option value="6">last 6h</option>
+            <option value="24" selected>last 24h</option>
+            <option value="72">last 3 days</option>
+          </select>
+          <select id="fire-biome" aria-label="Biome">
+            <option value="Amazônia" selected>Amazon biome</option>
+            <option value="">All biomes</option>
+          </select>
+        </div>
+        <label><input type="checkbox" data-layer="spread" checked /> Spread forecast (6/12/24h)</label>
+        <label><input type="checkbox" data-layer="wind" checked /> Wind</label>
+        <div class="sub-ctl">
+          <select id="wind-level" aria-label="Wind level">
+            <option value="10m">surface (10 m)</option>
+            <option value="850hPa">smoke level (850 hPa)</option>
+          </select>
+        </div>
+        <label><input type="checkbox" data-layer="cities" checked /> Cities &amp; watch points</label>
+        <h3>Background field</h3>
+        <select id="field" aria-label="Background field">
+          <option value="smoke" selected>Smoke forecast (model PM2.5)</option>
+          <option value="ignition">New-fire probability</option>
+          <option value="aqi">Air quality index (CAMS)</option>
+          <option value="pm25">PM2.5 (CAMS)</option>
+          <option value="danger">Fire weather danger</option>
+          <option value="temp">Temperature</option>
+          <option value="rh">Relative humidity</option>
+          <option value="none">None</option>
+        </select>
+        <div id="legend" class="legend"></div>
+      </div>
+
+      <div class="panel timebar">
+        <label for="hour">Forecast</label>
+        <input type="range" id="hour" min="0" max="48" step="3" value="0" />
+        <output id="hour-label">now</output>
+        <button class="btn small" id="play" type="button" aria-label="Play forecast">▶</button>
+      </div>
+
+      <div class="panel detail" id="detail" hidden>
+        <button class="close" id="detail-close" type="button" aria-label="Close">×</button>
+        <div id="detail-body"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
