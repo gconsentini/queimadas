@@ -16,6 +16,7 @@ Real-time monitoring, short-term prediction and air-quality alerts for the fires
   - where the smoke will travel over the next 48h.
 - **Alerts:** bad air quality now or in the forecast, fast-rising AQI, incoming smoke plumes and fires close to cities. They show in the app, as browser notifications and through an optional Slack/Discord webhook.
 - **Watch points:** click anywhere on the map to receive alerts for that place.
+- **Interface in Brazilian Portuguese**, with a vector choropleth map (no basemap tiles) in the style of election-results maps: every Brazilian municipality is coloured by the selected metric (fires, smoke, air quality, fire risk, …), with state labels, call-out boxes for the small north-eastern states, hover cards and a forecast time bar.
 
 No npm dependencies are needed. It runs on Node.js ≥ 22.5 only (it uses the built-in `fetch`, `node:sqlite` and `node:test`). No API keys are needed either; the only optional one is NASA FIRMS, for fires north of South America.
 
@@ -137,6 +138,7 @@ The defaults use about 6,000 Open-Meteo calls a day, within the free tier (10,00
 |---|---|
 | `GET /api/status` | Last refresh times and errors |
 | `GET /api/stats` | Detections per day, by state and by biome |
+| `GET /api/areas` | Unique fires in the last 24h and the 24h before, by municipality (IBGE code), state, country and biome |
 | `GET /api/fires?hours=24&filter=country:Bolivia` | Hotspots, collapsed to one per pixel per day. `filter` takes `country:<name>` or `biome:<name>` |
 | `GET /api/clusters` | Fire clusters with spread forecasts |
 | `GET /api/grid?hours=0` | Weather, wind, danger and air quality on the grid, at +N hours |
@@ -158,5 +160,8 @@ src/
   models/              fire danger, clustering, spread, ignition, smoke
   alerts/engine.js     alert rules, de-duplication, webhook
 public/                Leaflet map front end (no build step)
+  vectormap.js         canvas choropleth of municipalities, states and countries
+  geo/mapa.json        IBGE municipal/state meshes + Natural Earth countries
+scripts/build-geo.js   rebuilds public/geo/mapa.json
 test/                  node:test unit tests (offline, synthetic data)
 ```

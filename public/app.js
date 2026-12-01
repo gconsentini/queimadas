@@ -1,139 +1,172 @@
 /* global L */
+import { VectorMap, decodeGeo } from './vectormap.js';
+
 const $ = (sel) => document.querySelector(sel);
 const api = (path) => fetch(`/api/${path}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} ${path}`))));
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? '–' : Number(v).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d }));
-const titleCase = (s) => String(s ?? '').toLowerCase().replace(/(^|\s|-)\p{L}/gu, (m) => m.toUpperCase());
-const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? '–' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d, minimumFractionDigits: d }));
+const compact = (v) => (v == null ? '–' : Math.abs(v) >= 1000 ? `${fmt(v / 1000, Math.abs(v) >= 10000 ? 0 : 1)} mil` : fmt(v));
+const signed = (v) => (v > 0 ? `+${compact(v)}` : v < 0 ? `−${compact(-v)}` : '0');
+const titleCase = (s) =>
+  String(s ?? '')
+    .toLowerCase()
+    .replace(/(^|\s|-)\p{L}/gu, (m) => m.toUpperCase())
+    .replace(/\s(D[aeo]s?|E)\s/g, (m) => m.toLowerCase());
+const time = (d, opts = { hour: '2-digit', minute: '2-digit' }) => new Date(d).toLocaleString('pt-BR', opts);
+const dark = () => getComputedStyle(document.documentElement).colorScheme === 'dark';
 
-// ---------------------------------------------------------------- color scales
+// ---------------------------------------------------------------- colour scales
 
 // US EPA AQI categories (standard colours; always shown with a label).
 const AQI = [
-  { max: 50, label: 'Good', color: '#00a65a', light: false },
-  { max: 100, label: 'Moderate', color: '#e5c300', light: true },
-  { max: 150, label: 'Unhealthy for sensitive groups', color: '#ff7e00', light: true },
-  { max: 200, label: 'Unhealthy', color: '#e3001b', light: false },
-  { max: 300, label: 'Very unhealthy', color: '#8f3f97', light: false },
-  { max: Infinity, label: 'Hazardous', color: '#7e0023', light: false },
+  { max: 50, label: 'Boa', color: '#00a65a', light: false },
+  { max: 100, label: 'Moderada', color: '#e5c300', light: true },
+  { max: 150, label: 'Ruim para grupos sensíveis', color: '#ff7e00', light: true },
+  { max: 200, label: 'Ruim', color: '#e3001b', light: false },
+  { max: 300, label: 'Muito ruim', color: '#8f3f97', light: false },
+  { max: Infinity, label: 'Perigosa', color: '#7e0023', light: false },
 ];
 const aqiCat = (v) => (v == null ? null : AQI.find((c) => v <= c.max));
 const SEVERITY_COLORS = ['#00a65a', '#e5c300', '#ff7e00', '#e3001b', '#8f3f97', '#7e0023'];
+const UP = () => (dark() ? '#f0584d' : '#d9342b');
+const DOWN = () => (dark() ? '#7b9bf0' : '#4a6fd8');
 
-const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-function ramp(stops) {
-  const s = stops.map(([t, c]) => [t, hex(c)]);
-  return (t) => {
-    t = Math.min(1, Math.max(0, t));
-    for (let k = 1; k < s.length; k++) {
-      if (t <= s[k][0]) {
-        const [t0, a] = s[k - 1];
-        const [t1, b] = s[k];
-        const f = (t - t0) / (t1 - t0 || 1);
-        return a.map((x, i) => Math.round(x + (b[i] - x) * f));
-      }
-    }
-    return s.at(-1)[1];
-  };
-}
-const css = (rgb) => `rgb(${rgb.join(',')})`;
-
-// One hue family per magnitude field, light → dark.
-const FIELDS = {
-  smoke: { label: 'Fire smoke PM2.5 (model)', unit: 'µg/m³', min: 0, max: 80, alpha: (t) => (t < 0.02 ? 0 : Math.min(0.85, 0.35 + t)), ramp: ramp([[0, '#c9bfb6'], [0.3, '#8f7f78'], [0.65, '#5b4250'], [1, '#2a1830']]) },
-  ignition: { label: 'Probability of fire in cell', unit: '%', min: 0, max: 1, scale: 100, alpha: (t) => (t < 0.03 ? 0 : 0.25 + 0.55 * t), ramp: ramp([[0, '#fde68a'], [0.4, '#f59e0b'], [0.75, '#dc2626'], [1, '#7f1d1d']]) },
-  danger: { label: 'Fire weather danger index', unit: '', min: 0, max: 1, alpha: () => 0.55, ramp: ramp([[0, '#fef9c3'], [0.4, '#fbbf24'], [0.7, '#ea580c'], [1, '#7c2d12']]) },
-  temp: { label: 'Temperature', unit: '°C', min: 18, max: 40, alpha: () => 0.5, ramp: ramp([[0, '#fff1e6'], [0.5, '#fb923c'], [1, '#9a3412']]) },
-  rh: { label: 'Relative humidity', unit: '%', min: 20, max: 100, alpha: () => 0.5, ramp: ramp([[0, '#eff6ff'], [0.5, '#60a5fa'], [1, '#1e3a8a']]) },
-  pm25: { label: 'PM2.5 (CAMS forecast)', unit: 'µg/m³', min: 0, max: 100, alpha: (t) => 0.2 + 0.5 * t, ramp: ramp([[0, '#ede9fe'], [0.5, '#8b5cf6'], [1, '#3b0764']]) },
-  aqi: { label: 'US AQI (CAMS forecast)', unit: '', categorical: true },
+// Stepped scales: value < steps[0] -> colors[0] (null = plain land), etc.
+const METRICS = {
+  focos: {
+    label: 'Focos de calor nas últimas 24h',
+    steps: [1, 6, 21, 51, 151],
+    colors: [null, '#f5c4b8', '#ec9483', '#e0614f', '#c93a2e', '#931f1a'],
+    dark: [null, '#4d2723', '#7a3329', '#ad4233', '#e0573f', '#ff8f6e'],
+    ticks: 'até 5 · 20 · 50 · 150 · mais focos',
+    timed: false,
+  },
+  fumaca: {
+    label: 'Fumaça das queimadas (PM2,5 do modelo)',
+    unit: 'µg/m³',
+    steps: [5, 15, 35, 55, 100],
+    colors: [null, '#ddd3dc', '#bba6b8', '#937590', '#6a4a68', '#41283f'],
+    dark: [null, '#3a3039', '#574456', '#7a5f78', '#a2829f', '#cdb0ca'],
+    ticks: '5 · 15 · 35 · 55 · 100+ µg/m³',
+    agg: 'max',
+    timed: true,
+  },
+  iqa: {
+    label: 'Qualidade do ar (IQA padrão EUA, CAMS)',
+    steps: [51, 101, 151, 201, 301],
+    colors: AQI.map((c) => c.color),
+    categorical: true,
+    timed: true,
+  },
+  probabilidade: {
+    label: 'Previsão de novos focos (probabilidade na célula de 0,5°)',
+    steps: [0.05, 0.15, 0.3, 0.5, 0.7],
+    colors: [null, '#f8d9b5', '#f2b179', '#e7803f', '#cc4b1f', '#8e2a10'],
+    dark: [null, '#4a3322', '#7a4a26', '#b0632a', '#e0803a', '#ffb070'],
+    ticks: '5 · 15 · 30 · 50 · 70%+',
+    format: (v) => `${fmt(v * 100)}%`,
+    timed: true,
+  },
+  risco: {
+    label: 'Risco meteorológico de fogo (0 a 1)',
+    steps: [0.2, 0.4, 0.6, 0.8],
+    colors: ['#f7efcf', '#f3d58a', '#eda64f', '#d9692e', '#a13a17'],
+    dark: ['#3a3527', '#6b5a2c', '#a5762f', '#d9692e', '#ff9a5c'],
+    ticks: '0,2 · 0,4 · 0,6 · 0,8',
+    format: (v) => fmt(v, 2),
+    timed: true,
+  },
+  pm25: {
+    label: 'PM2,5 total (previsão CAMS)',
+    unit: 'µg/m³',
+    steps: [12, 35.5, 55.5, 150.5],
+    colors: ['#ece6f6', '#c3b0e6', '#9372cf', '#6236a8', '#3b0f75'],
+    dark: ['#2d2838', '#4b3d6e', '#6e55a8', '#9a7de0', '#c9b5ff'],
+    ticks: '12 · 35 · 55 · 150 µg/m³',
+    timed: true,
+  },
+  temp: {
+    label: 'Temperatura',
+    unit: '°C',
+    steps: [15, 20, 25, 30, 35],
+    colors: ['#dce8f3', '#f6e3c8', '#f4c38f', '#ee9a5a', '#d8622f', '#9c3216'],
+    ticks: '15 · 20 · 25 · 30 · 35 °C',
+    format: (v) => `${fmt(v)}°`,
+    timed: true,
+  },
+  umidade: {
+    label: 'Umidade relativa do ar',
+    unit: '%',
+    steps: [30, 45, 60, 75, 90],
+    colors: ['#a8582a', '#d9a86a', '#efdcae', '#bcd8e6', '#6ea7cf', '#2f6a9f'],
+    ticks: '30 · 45 · 60 · 75 · 90%',
+    format: (v) => `${fmt(v)}%`,
+    timed: true,
+  },
 };
+// Grid snapshot keys for the CAMS / weather fields.
+const NODE_KEY = { iqa: 'aqi', pm25: 'pm25', risco: 'danger', temp: 'temp', umidade: 'rh' };
+
+const palette = (spec) => (dark() && spec.dark ? spec.dark : spec.colors);
+function binColor(spec, v) {
+  if (v == null || Number.isNaN(v)) return null;
+  let k = 0;
+  while (k < spec.steps.length && v >= spec.steps[k]) k++;
+  return palette(spec)[k];
+}
+const formatValue = (spec, v) => (v == null ? '–' : spec.format ? spec.format(v) : fmt(v));
+
+const COUNTRY_PT = {
+  Brasil: 'Brasil', Bolivia: 'Bolívia', Colombia: 'Colômbia', Ecuador: 'Equador', Guyana: 'Guiana', Paraguay: 'Paraguai', Uruguay: 'Uruguai',
+  'French Guiana': 'Guiana Francesa', Peru: 'Peru', Venezuela: 'Venezuela', Argentina: 'Argentina', Chile: 'Chile', Suriname: 'Suriname',
+};
+const countryPt = (c) => COUNTRY_PT[c] ?? c;
+const REGIONS_BR = { 1: 'N', 2: 'NE', 3: 'SE', 4: 'S', 5: 'CO' };
 
 // ---------------------------------------------------------------- state
 
 const state = {
   hour: 0,
-  field: 'smoke',
+  metric: 'focos',
   windLevel: '10m',
   grid: null,
   ignition: null,
   smoke: null,
   clusters: [],
   locations: [],
+  areas: null,
+  fires24: [],
   bbox: null,
+  geo: null,
+  munValues: new Map(),
+  stateValues: new Map(),
 };
 
 // ---------------------------------------------------------------- map
 
-const map = L.map('map', { preferCanvas: true, zoomControl: false, worldCopyJump: false }).setView([-15, -60], 4);
-L.control.zoom({ position: 'bottomright' }).addTo(map);
-const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-const basemap = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${dark ? 'Dark' : 'Light'}_Gray_Base/MapServer/tile/{z}/{y}/{x}`;
-L.tileLayer(basemap, { attribution: 'Tiles &copy; Esri · Data: INPE, Open-Meteo, CAMS', maxZoom: 16 }).addTo(map);
-L.tileLayer(basemap.replace('_Base/', '_Reference/'), { maxZoom: 16, pane: 'shadowPane' }).addTo(map);
+const map = L.map('map', { zoomControl: false, zoomAnimation: false, zoomSnap: 0.25, zoomDelta: 0.5, minZoom: 2.5, maxZoom: 12 }).setView([-14, -54], 4);
+L.control.zoom({ position: 'bottomright', zoomInTitle: 'Aproximar', zoomOutTitle: 'Afastar' }).addTo(map);
+map.attributionControl.setPrefix('').addAttribution('INPE · IBGE · Natural Earth · Open-Meteo · CAMS');
 
-map.createPane('field').style.zIndex = 350;
-map.createPane('spread').style.zIndex = 420;
 const fireRenderer = L.canvas({ padding: 0.3 });
 const layers = {
-  fires: L.layerGroup().addTo(map),
-  spread: L.layerGroup().addTo(map),
-  wind: L.layerGroup().addTo(map),
-  cities: L.layerGroup().addTo(map),
+  fires: L.layerGroup(),
+  spread: L.layerGroup(),
+  wind: L.layerGroup(),
+  cities: L.layerGroup(),
 };
-let fieldOverlay = null;
-
-// Raster of a scalar field drawn on a canvas aligned with Web-Mercator rows.
-function drawField() {
-  if (fieldOverlay) {
-    fieldOverlay.remove();
-    fieldOverlay = null;
+// Fire points and spread ellipses only make sense once the map is zoomed in.
+const ZOOMED = { fires: 6, spread: 6, cities: 5 };
+function syncLayers() {
+  for (const [name, layer] of Object.entries(layers)) {
+    const on = document.querySelector(`[data-layer="${name}"]`).checked && map.getZoom() >= (ZOOMED[name] ?? 0);
+    if (on && !map.hasLayer(layer)) layer.addTo(map);
+    if (!on && map.hasLayer(layer)) layer.remove();
   }
-  const spec = FIELDS[state.field];
-  if (!spec || !state.bbox) return renderLegend();
-  const sampler = fieldSampler(state.field);
-  if (!sampler) return renderLegend();
-  const { south, north, west, east } = state.bbox;
-  // ~0.15° per pixel, capped so large domains stay fast.
-  const W = Math.min(640, Math.round((east - west) / 0.15));
-  const H = Math.min(640, Math.round((north - south) / 0.15));
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(W, H);
-  const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
-  const yN = merc(north);
-  const yS = merc(south);
-  for (let py = 0; py < H; py++) {
-    const y = yN - ((py + 0.5) / H) * (yN - yS);
-    const lat = (Math.atan(Math.sinh(y)) * 180) / Math.PI;
-    for (let px = 0; px < W; px++) {
-      const lon = west + ((px + 0.5) / W) * (east - west);
-      const v = sampler(lat, lon);
-      if (v == null) continue;
-      let rgb;
-      let a;
-      if (spec.categorical) {
-        const c = aqiCat(v);
-        rgb = hex(c.color);
-        a = 0.45;
-      } else {
-        const t = (v - spec.min) / (spec.max - spec.min);
-        rgb = spec.ramp(t);
-        a = spec.alpha(Math.min(1, Math.max(0, t)));
-      }
-      const o = (py * W + px) * 4;
-      img.data[o] = rgb[0];
-      img.data[o + 1] = rgb[1];
-      img.data[o + 2] = rgb[2];
-      img.data[o + 3] = Math.round(a * 255);
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  fieldOverlay = L.imageOverlay(canvas.toDataURL(), [[south, west], [north, east]], { pane: 'field', opacity: 1, interactive: false }).addTo(map);
-  renderLegend();
 }
+map.on('zoomend', syncLayers);
+
+let vector = null;
 
 /** Bilinear sampler over a regular set of cell centres. */
 function cellSampler(cells, step, bbox, valueIdx = 2, fill = 0) {
@@ -154,9 +187,7 @@ function cellSampler(cells, step, bbox, valueIdx = 2, fill = 0) {
     const c1 = Math.min(c0 + 1, cols - 1);
     const dr = fr - r0;
     const dc = fc - c0;
-    return (
-      arr[r0 * cols + c0] * (1 - dr) * (1 - dc) + arr[r0 * cols + c1] * (1 - dr) * dc + arr[r1 * cols + c0] * dr * (1 - dc) + arr[r1 * cols + c1] * dr * dc
-    );
+    return arr[r0 * cols + c0] * (1 - dr) * (1 - dc) + arr[r0 * cols + c1] * (1 - dr) * dc + arr[r1 * cols + c0] * dr * (1 - dc) + arr[r1 * cols + c1] * dr * dc;
   };
 }
 
@@ -185,16 +216,16 @@ function nodeSampler(key) {
   };
 }
 
-function fieldSampler(name) {
-  if (name === 'smoke') {
+function fieldSampler(metric) {
+  if (metric === 'fumaca') {
     const snap = nearestSmokeSnapshot();
     return snap && cellSampler(snap.cells, state.smoke.grid.step, state.smoke.grid.bbox);
   }
-  if (name === 'ignition') {
+  if (metric === 'probabilidade') {
     const day = ignitionDay();
     return day && cellSampler(day.cells, state.ignition.grid.step, state.ignition.grid.bbox);
   }
-  return nodeSampler(name);
+  return NODE_KEY[metric] ? nodeSampler(NODE_KEY[metric]) : null;
 }
 
 function nearestSmokeSnapshot() {
@@ -204,60 +235,242 @@ function nearestSmokeSnapshot() {
 
 function ignitionDay() {
   const days = state.ignition?.days ?? [];
-  const now = new Date();
-  const offset = Math.floor((now.getUTCHours() + state.hour) / 24);
+  const offset = Math.floor((new Date().getUTCHours() + state.hour) / 24);
   return days.find((d) => d.offset === offset) ?? days[0];
 }
 
+const merc = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+
+/** Field (or fire density) raster over the data domain, in Web-Mercator rows, for the countries outside Brazil. */
+function buildRaster(spec, sampler) {
+  if (!state.bbox) return null;
+  const { south, north, west, east } = state.bbox;
+  const canvas = document.createElement('canvas');
+  if (state.metric === 'focos') {
+    // Unique fires counted on a 0.5° grid, so the rest of the continent reads like the municipalities.
+    const step = 0.5;
+    const cols = Math.round((east - west) / step);
+    const counts = new Map();
+    for (const f of state.fires24) {
+      if (f.country === 'Brasil') continue;
+      const k = `${Math.floor((f.lat - south) / step)},${Math.floor((f.lon - west) / step)}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const W = cols;
+    const H = 640;
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const yN = merc(north);
+    const yS = merc(south);
+    for (const [k, n] of counts) {
+      const [r, c] = k.split(',').map(Number);
+      const color = binColor(spec, n);
+      if (!color) continue;
+      const top = ((yN - merc(south + (r + 1) * step)) / (yN - yS)) * H;
+      const bot = ((yN - merc(south + r * step)) / (yN - yS)) * H;
+      ctx.fillStyle = color;
+      ctx.fillRect(c, top, 1, Math.max(1, bot - top));
+    }
+    return { canvas, bbox: state.bbox };
+  }
+  if (!sampler) return null;
+  const W = Math.min(700, Math.round((east - west) / 0.15));
+  const H = Math.min(700, Math.round((north - south) / 0.15));
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const yN = merc(north);
+  const yS = merc(south);
+  const rgb = new Map();
+  for (let py = 0; py < H; py++) {
+    const y = yN - ((py + 0.5) / H) * (yN - yS);
+    const lat = (Math.atan(Math.sinh(y)) * 180) / Math.PI;
+    for (let px = 0; px < W; px++) {
+      const color = binColor(spec, sampler(lat, west + ((px + 0.5) / W) * (east - west)));
+      if (!color) continue;
+      if (!rgb.has(color)) rgb.set(color, [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)));
+      const [r, g, b] = rgb.get(color);
+      const o = (py * W + px) * 4;
+      img.data[o] = r;
+      img.data[o + 1] = g;
+      img.data[o + 2] = b;
+      img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return { canvas, bbox: state.bbox };
+}
+
+/** Recomputes municipality values for the current metric/hour and hands the view to the vector map. */
+function updateView() {
+  if (!vector) return;
+  const spec = METRICS[state.metric];
+  const sampler = spec.timed ? fieldSampler(state.metric) : null;
+  const areas = state.areas;
+  const values = new Map();
+  for (const m of state.geo.municipalities) {
+    const v = state.metric === 'focos' ? (areas?.municipalities[m.id]?.[0] ?? 0) : sampler ? sampler(m.label[0], m.label[1]) : null;
+    values.set(m.id, v);
+  }
+  // State aggregates: sum of fires, max of smoke, mean of the rest.
+  const agg = new Map();
+  for (const m of state.geo.municipalities) {
+    const v = values.get(m.id);
+    if (v == null) continue;
+    const code = Math.floor(m.id / 100000);
+    const a = agg.get(code) ?? { sum: 0, n: 0, max: -Infinity };
+    a.sum += v;
+    a.n++;
+    a.max = Math.max(a.max, v);
+    agg.set(code, a);
+  }
+  state.munValues = values;
+  state.stateValues = new Map([...agg].map(([k, a]) => [k, state.metric === 'focos' ? (areas?.states[k]?.[0] ?? 0) : spec.agg === 'max' ? a.max : a.sum / a.n]));
+  const colors = new Map([...values].map(([id, v]) => [id, binColor(spec, v)]));
+  const othersTotal = Object.entries(areas?.countries ?? {}).reduce((s, [k, e]) => (k === 'Brasil' ? s : s + e[0]), 0);
+
+  vector.setView({
+    munColor: (m) => colors.get(m.id),
+    raster: buildRaster(spec, sampler),
+    stateLabel: (s) => {
+      const v = state.stateValues.get(s.code);
+      if (state.metric === 'focos') {
+        const [n, prev] = areas?.states[s.code] ?? [0, 0];
+        return { value: compact(n), dot: n > prev ? UP() : n < prev ? DOWN() : null };
+      }
+      return v == null ? null : { value: formatValue(spec, v), dot: binColor(spec, v) };
+    },
+    countryLabel: (c) => (state.metric === 'focos' && areas?.countries[c.key] ? `${compact(areas.countries[c.key][0])} focos` : null),
+    globe: state.metric === 'focos' ? { value: compact(othersTotal), dot: null } : null,
+  });
+  renderLegend();
+  $('#timebar').classList.toggle('idle', !spec.timed);
+}
+
 function renderLegend() {
-  const spec = FIELDS[state.field];
+  const spec = METRICS[state.metric];
   const el = $('#legend');
-  if (!spec) return (el.innerHTML = '');
   if (spec.categorical) {
-    el.innerHTML = `<div>${spec.label}</div><div class="cats">${AQI.map((c) => `<span class="pill" style="--c:${c.color}">${c.label}${c.max < Infinity ? ` (≤${c.max})` : ''}</span>`).join('')}</div>`;
+    el.innerHTML = `<div class="title">${spec.label}</div><div class="cats">${AQI.map((c) => `<span class="pill" style="--c:${c.color}">${c.label}${c.max < Infinity ? ` (até ${c.max})` : ''}</span>`).join('')}</div>`;
     return;
   }
-  const stops = [0, 0.25, 0.5, 0.75, 1].map((t) => `${css(spec.ramp(t))} ${t * 100}%`).join(',');
-  const s = spec.scale ?? 1;
+  const swatches = palette(spec)
+    .filter(Boolean)
+    .map((c) => `<i style="--c:${c}"></i>`)
+    .join('');
   let extra = '';
-  if (state.field === 'ignition') {
-    const d = ignitionDay();
-    extra = d ? `<div class="note">For ${d.date} (UTC day)</div>` : '';
-  }
-  if (state.field === 'smoke') {
+  if (state.metric === 'focos' && state.areas) {
+    let up = 0;
+    let down = 0;
+    let any = 0;
+    for (const [n, prev] of Object.values(state.areas.municipalities)) {
+      if (n) any++;
+      if (n > prev) up++;
+      else if (n < prev) down++;
+    }
+    extra = `<div class="row"><span class="sq" style="--c:${UP()}"></span><b>${fmt(up)}</b> municípios com mais focos que nas 24h anteriores</div>
+      <div class="row"><span class="sq" style="--c:${DOWN()}"></span><b>${fmt(down)}</b> com menos</div>
+      <div class="row note" style="margin:0">${fmt(any)} municípios com focos · cor dos estados = tendência</div>`;
+  } else if (state.metric === 'fumaca') {
     const snap = nearestSmokeSnapshot();
-    extra = snap ? `<div class="note">+${snap.hours}h · ${new Date(snap.time).toLocaleString()}</div>` : '';
+    extra = snap ? `<div class="note">Modelo de transporte, ${snap.hours ? `+${snap.hours}h` : 'agora'} · ${time(snap.time, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>` : '';
+  } else if (state.metric === 'probabilidade') {
+    const d = ignitionDay();
+    extra = d ? `<div class="note">Para ${new Date(`${d.date}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'short' })} · só perto de focos recentes</div>` : '';
   }
-  el.innerHTML = `<div>${spec.label}</div><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div>
-    <div class="ends"><span>${fmt(spec.min * s)} ${spec.unit}</span><span>${fmt(spec.max * s)}+ ${spec.unit}</span></div>${extra}`;
+  el.innerHTML = `<div class="title">${spec.label}</div><div class="steps">${swatches}<span>${spec.ticks}</span></div>${extra}`;
+}
+
+// ---------------------------------------------------------------- hover card
+
+const tip = $('#tooltip');
+function placeTip(evt) {
+  const x = Math.min(evt.clientX + 16, innerWidth - tip.offsetWidth - 8);
+  const y = Math.min(evt.clientY + 16, innerHeight - tip.offsetHeight - 8);
+  tip.style.left = `${x}px`;
+  tip.style.top = `${y}px`;
+}
+function showTip(evt, html) {
+  tip.innerHTML = html;
+  tip.hidden = false;
+  placeTip(evt);
+}
+const hideTip = () => (tip.hidden = true);
+
+function hoverCard(hit, evt) {
+  if (!hit || !evt) return hideTip();
+  const spec = METRICS[state.metric];
+  const areas = state.areas;
+  if (hit.kind === 'municipality') {
+    const m = hit.f;
+    const st = state.geo.states.find((s) => s.code === Math.floor(m.id / 100000));
+    const [n, prev, frp] = areas?.municipalities[m.id] ?? [0, 0, 0];
+    const v = state.munValues.get(m.id);
+    const delta = n - prev;
+    const main =
+      state.metric === 'focos'
+        ? `<div class="big">${fmt(n)} <span class="sm">${n === 1 ? 'foco' : 'focos'} em 24h</span></div>`
+        : `<div class="big">${spec.categorical ? fmt(v) : formatValue(spec, v)} <span class="sm">${esc(spec.unit ?? '')}</span></div><div class="sm">${esc(spec.categorical ? (aqiCat(v)?.label ?? '') : spec.label)}</div>`;
+    showTip(
+      evt,
+      `<div class="hd"><span class="uf">${esc(st?.uf ?? '')}</span><div><div class="nm">${esc(m.name)}</div><div class="sm">${esc(st?.name ?? '')}</div></div></div>
+      ${main}
+      <div class="rows">
+        ${state.metric === 'focos' ? '' : `<span>Focos em 24h</span><span>${fmt(n)}</span>`}
+        <span>24h anteriores</span><span>${fmt(prev)}</span>
+        <span>Variação</span><span class="${delta > 0 ? 'up' : delta < 0 ? 'down' : ''}">${signed(delta)}</span>
+        <span>Potência radiativa</span><span>${fmt(frp)} MW</span>
+      </div>`,
+    );
+  } else {
+    const c = hit.f;
+    const [n, prev] = areas?.countries[c.key] ?? [null, null];
+    const ll = map.mouseEventToLatLng(evt);
+    const v = spec.timed ? fieldSampler(state.metric)?.(ll.lat, ll.lng) : null;
+    showTip(
+      evt,
+      `<div class="hd"><div><div class="nm">${esc(c.name)}</div></div></div>
+      ${v != null ? `<div class="big">${spec.categorical ? fmt(v) : formatValue(spec, v)} <span class="sm">${esc(spec.unit ?? '')}</span></div><div class="sm">${esc(spec.categorical ? (aqiCat(v)?.label ?? '') : spec.label)} neste ponto</div>` : ''}
+      <div class="rows">
+        <span>Focos em 24h</span><span>${n == null ? 'sem cobertura' : fmt(n)}</span>
+        ${n == null ? '' : `<span>24h anteriores</span><span>${fmt(prev)}</span>`}
+      </div>`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------- fires & spread
 
 const ageColor = (h) => (h <= 3 ? '#fde047' : h <= 12 ? '#fb923c' : h <= 24 ? '#dc2626' : '#7f1d1d');
+const firesUrl = (hours, filter) => `fires?hours=${hours}&filter=${encodeURIComponent(filter)}`;
+const rowsOf = (data) => {
+  const col = Object.fromEntries(data.columns.map((c, i) => [c, i]));
+  return data.rows.map((r) => Object.fromEntries(Object.entries(col).map(([k, i]) => [k, r[i]])));
+};
 
 async function loadFires() {
   const hours = $('#fire-hours').value;
   const filter = $('#fire-filter').value;
-  const data = await api(`fires?hours=${hours}&filter=${encodeURIComponent(filter)}`);
+  const rows = hours === '24' && !filter ? state.fires24 : rowsOf(await api(firesUrl(hours, filter)));
   layers.fires.clearLayers();
-  const col = Object.fromEntries(data.columns.map((c, i) => [c, i]));
-  for (const r of data.rows) {
-    const frp = r[col.frp] ?? 5;
-    L.circleMarker([r[col.lat], r[col.lon]], {
+  for (const r of rows) {
+    const frp = r.frp ?? 5;
+    L.circleMarker([r.lat, r.lon], {
       renderer: fireRenderer,
-      radius: Math.min(9, 2 + Math.sqrt(frp) / 3),
+      radius: Math.min(9, 2.5 + Math.sqrt(frp) / 3),
       color: '#450a0a',
-      weight: 0.5,
-      fillColor: ageColor(r[col.ageHours]),
-      fillOpacity: 0.9,
+      weight: 0.6,
+      fillColor: ageColor(r.ageHours),
+      fillOpacity: 0.95,
     })
       .bindPopup(
-        `<b>${r[col.municipality] ? `${esc(titleCase(r[col.municipality]))} – ${esc(titleCase(r[col.state]))}` : 'Active fire'}</b><br>
-         ${esc(r[col.country] ?? '')}${r[col.biome] ? ` · ${esc(r[col.biome])}` : ''} · ${esc(r[col.satellite])}<br>
-         Detected ${fmt(r[col.ageHours], 1)} h ago<br>
-         FRP: ${fmt(r[col.frp], 1)} MW · Days without rain: ${fmt(r[col.daysNoRain])}<br>
-         INPE fire risk: ${r[col.fireRisk] == null ? '–' : fmt(r[col.fireRisk] * 100) + '%'}`,
+        `<b>${r.municipality ? `${esc(titleCase(r.municipality))} – ${esc(titleCase(r.state))}` : 'Foco ativo'}</b><br>
+         ${esc(countryPt(r.country) ?? '')}${r.biome ? ` · ${esc(r.biome)}` : ''} · ${esc(r.satellite)}<br>
+         Detectado há ${fmt(r.ageHours, 1)} h<br>
+         Potência radiativa (FRP): ${fmt(r.frp, 1)} MW · Dias sem chuva: ${fmt(r.daysNoRain)}<br>
+         Risco de fogo (INPE): ${r.fireRisk == null ? '–' : fmt(r.fireRisk * 100) + '%'}`,
       )
       .addTo(layers.fires);
   }
@@ -269,54 +482,43 @@ function drawSpread() {
   const top = state.clusters.filter((c) => c.horizons.length).slice(0, 250);
   for (const c of top) {
     [...c.horizons].reverse().forEach((h, k) => {
-      L.polygon(h.polygon, {
-        pane: 'spread',
-        color: '#b91c1c',
-        weight: 1,
-        dashArray: k === 0 ? '4 3' : null,
-        fillColor: '#ef4444',
-        fillOpacity: 0.08 + 0.06 * k,
-      })
+      L.polygon(h.polygon, { color: '#b91c1c', weight: 1, dashArray: k === 0 ? '4 3' : null, fillColor: '#ef4444', fillOpacity: 0.08 + 0.06 * k })
         .bindPopup(clusterPopup(c))
         .addTo(layers.spread);
     });
   }
 }
 
+const compass = (deg) => ['N', 'NE', 'L', 'SE', 'S', 'SO', 'O', 'NO'][Math.round(((deg % 360) + 360) % 360 / 45) % 8];
+
 function clusterPopup(c) {
   const rows = c.horizons
-    .map((h) => `<tr><td>+${h.hours}h</td><td>${fmt(h.headKm, 1)} km</td><td>${fmt(h.windKmh)} km/h from ${compass(h.windFrom)}</td><td>${fmt(h.danger, 2)}</td></tr>`)
+    .map((h) => `<tr><td>+${h.hours}h</td><td>${fmt(h.headKm, 1)} km</td><td>${fmt(h.windKmh)} km/h de ${compass(h.windFrom)}</td><td>${fmt(h.danger, 2)}</td></tr>`)
     .join('');
-  const where = c.municipality ? `${esc(titleCase(c.municipality))}/${esc(titleCase(c.state))}` : esc(c.country ?? '');
-  return `<b>Fire cluster – ${where}</b><br>
-    ${c.detections} detections · ${fmt(c.frp)} MW${c.biome ? ` · ${esc(c.biome)}` : ''}<br>
-    Last seen ${new Date(c.lastSeen).toLocaleString()}<br>
-    <table style="margin-top:6px;font-size:12px"><tr><th>Horizon</th><th>Head advance</th><th>Wind</th><th>Danger</th></tr>${rows}</table>
-    <small>Ellipses: projected burned area envelope (heuristic model).</small>`;
+  const where = c.municipality ? `${esc(titleCase(c.municipality))}/${esc(titleCase(c.state))}` : esc(countryPt(c.country) ?? '');
+  return `<b>Frente de fogo – ${where}</b><br>
+    ${c.detections} detecções · ${fmt(c.frp)} MW${c.biome ? ` · ${esc(c.biome)}` : ''}<br>
+    Última detecção: ${time(c.lastSeen, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}<br>
+    <table style="margin-top:6px;font-size:12px"><tr><th>Horizonte</th><th>Avanço da frente</th><th>Vento</th><th>Risco</th></tr>${rows}</table>
+    <small>Elipses: área que a frente pode atingir (modelo heurístico).</small>`;
 }
-
-const compass = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((deg % 360) + 360) % 360 / 45) % 8];
 
 // ---------------------------------------------------------------- wind
 
 function drawWind() {
   layers.wind.clearLayers();
   if (!state.grid) return;
-  const ink = dark ? '#d6d3d1' : '#44403c';
+  const ink = dark() ? '#d6d3d1' : '#44403c';
   for (const n of state.grid.nodes) {
     const sp = state.windLevel === '10m' ? n.windSpeed : n.wind850Speed;
     const dir = state.windLevel === '10m' ? n.windDir : n.wind850Dir;
     if (sp == null || dir == null) continue;
     const len = 10 + Math.min(26, sp * 0.9);
-    const rot = (dir + 180) % 360; // arrow points where the air goes
+    const rot = (dir + 180) % 360; // the arrow points where the air goes
     const svg = `<svg width="44" height="44" viewBox="-22 -22 44 44" style="transform:rotate(${rot}deg)">
-      <line x1="0" y1="${len / 2}" x2="0" y2="${-len / 2}" stroke="${ink}" stroke-width="1.5" stroke-linecap="round" opacity="0.7"/>
-      <path d="M0 ${-len / 2 - 2} l-4 7 h8 z" fill="${ink}" opacity="0.7"/></svg>`;
-    L.marker([n.lat, n.lon], {
-      icon: L.divIcon({ className: 'wind-arrow', html: svg, iconSize: [44, 44], iconAnchor: [22, 22] }),
-      interactive: false,
-      keyboard: false,
-    }).addTo(layers.wind);
+      <line x1="0" y1="${len / 2}" x2="0" y2="${-len / 2}" stroke="${ink}" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>
+      <path d="M0 ${-len / 2 - 2} l-4 7 h8 z" fill="${ink}" opacity="0.75"/></svg>`;
+    L.marker([n.lat, n.lon], { icon: L.divIcon({ className: 'wind-arrow', html: svg, iconSize: [44, 44], iconAnchor: [22, 22] }), interactive: false, keyboard: false }).addTo(layers.wind);
   }
 }
 
@@ -326,10 +528,9 @@ function drawCities() {
   layers.cities.clearLayers();
   for (const loc of state.locations) {
     const c = aqiCat(loc.aqi);
-    const html = `<div class="city-marker ${c?.light ? 'light' : ''} ${loc.watchpoint ? 'watch' : ''}" style="background:${c?.color ?? '#78716c'}">${loc.aqi == null ? '?' : Math.round(loc.aqi)}</div>`;
     L.marker([loc.lat, loc.lon], {
-      icon: L.divIcon({ className: '', html, iconSize: [34, 24], iconAnchor: [17, 12] }),
-      title: `${loc.name}: AQI ${fmt(loc.aqi)}`,
+      icon: L.divIcon({ className: '', html: `<div class="city-dot ${loc.watchpoint ? 'watch' : ''}" style="width:12px;height:12px;background:${c?.color ?? '#8a8680'}"></div>`, iconSize: [12, 12], iconAnchor: [6, 6] }),
+      title: `${loc.name}: IQA ${fmt(loc.aqi)}${c ? ` (${c.label})` : ''}`,
       zIndexOffset: 1000,
     })
       .on('click', (e) => {
@@ -342,19 +543,9 @@ function drawCities() {
 
 // ---------------------------------------------------------------- charts (inline SVG)
 
-const tip = $('#tooltip');
-function showTip(evt, html) {
-  tip.innerHTML = html;
-  tip.hidden = false;
-  const x = Math.min(evt.clientX + 12, innerWidth - tip.offsetWidth - 8);
-  tip.style.left = `${x}px`;
-  tip.style.top = `${evt.clientY + 12}px`;
-}
-const hideTip = () => (tip.hidden = true);
-
 /** Single-series column chart with hover tooltips. data: [{label, value, tip}] */
 function barChart(el, data, { height = 120 } = {}) {
-  const W = 340;
+  const W = 300;
   const pad = { l: 34, r: 4, t: 8, b: 18 };
   const max = Math.max(1, ...data.map((d) => d.value));
   const nice = niceMax(max);
@@ -387,7 +578,7 @@ function barChart(el, data, { height = 120 } = {}) {
 function lineChart(el, data, { height = 110, unit = '', ref = null, refLabel = '', color = 'var(--accent)', minMax = 50 } = {}) {
   const pts = data.filter((d) => d.v != null);
   if (pts.length < 2) {
-    el.innerHTML = '<p class="note">No data.</p>';
+    el.innerHTML = '<p class="note">Sem dados.</p>';
     return;
   }
   const W = 320;
@@ -402,7 +593,7 @@ function lineChart(el, data, { height = 110, unit = '', ref = null, refLabel = '
   el.innerHTML = `<svg viewBox="0 0 ${W} ${height}" role="img">
     ${[0, nice / 2, nice].map((t) => `<line class="gridline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(t)}" y2="${y(t)}"/><g class="axis"><text x="${pad.l - 4}" y="${y(t) + 3}" text-anchor="end">${compact(t)}</text></g>`).join('')}
     ${ref != null ? `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(ref)}" y2="${y(ref)}" stroke="var(--ink-3)" stroke-dasharray="3 3"/><g class="axis"><text x="${W - pad.r}" y="${y(ref) - 3}" text-anchor="end">${esc(refLabel)}</text></g>` : ''}
-    ${xticks.map((t, i) => `<g class="axis"><text x="${x(t)}" y="${height - 4}" text-anchor="${['start', 'middle', 'end'][i]}">${t.toLocaleString([], { weekday: 'short', hour: '2-digit' })}</text></g>`).join('')}
+    ${xticks.map((t, i) => `<g class="axis"><text x="${x(t)}" y="${height - 4}" text-anchor="${['start', 'middle', 'end'][i]}">${time(t, { weekday: 'short', hour: '2-digit' })}</text></g>`).join('')}
     <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
     <line class="xh" y1="${pad.t}" y2="${height - pad.b}" stroke="var(--ink-3)" visibility="hidden"/>
     <circle class="dot" r="4" fill="${color}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
@@ -421,7 +612,7 @@ function lineChart(el, data, { height = 110, unit = '', ref = null, refLabel = '
     dot.setAttribute('cy', y(p.v));
     xh.setAttribute('visibility', 'visible');
     dot.setAttribute('visibility', 'visible');
-    showTip(e, `${p.t.toLocaleString([], { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}<br><b>${fmt(p.v, unit ? 1 : 0)} ${unit}</b>${p.extra ?? ''}`);
+    showTip(e, `${time(p.t, { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}<br><b>${fmt(p.v, unit ? 1 : 0)} ${unit}</b>${p.extra ?? ''}`);
   });
   svg.querySelector('.hit').addEventListener('mouseleave', () => {
     hideTip();
@@ -434,7 +625,6 @@ function niceMax(v) {
   const p = 10 ** Math.floor(Math.log10(v));
   return [1, 2, 2.5, 5, 10].map((m) => m * p).find((n) => n >= v);
 }
-const compact = (v) => (v >= 1000 ? `${fmt(v / 1000, v % 1000 ? 1 : 0)}k` : fmt(v));
 
 // ---------------------------------------------------------------- detail panel
 
@@ -446,7 +636,7 @@ $('#detail-close').addEventListener('click', () => ($('#detail').hidden = true))
 
 function aqiChip(v) {
   const c = aqiCat(v);
-  return `<span class="aqi-chip ${c?.light ? 'light' : ''}" style="--c:${c?.color ?? '#78716c'}" title="${esc(c?.label ?? 'no data')}">${v == null ? '–' : Math.round(v)}</span>`;
+  return `<span class="aqi-chip ${c?.light ? 'light' : ''}" style="--c:${c?.color ?? '#8a8680'}" title="${esc(c?.label ?? 'sem dados')}">${v == null ? '–' : Math.round(v)}</span>`;
 }
 
 function showLocation(id) {
@@ -456,26 +646,26 @@ function showLocation(id) {
   const now = Date.now();
   openDetail(`
     <p class="title">${esc(loc.name)}${loc.state ? ` – ${esc(loc.state)}` : ''}${loc.country && loc.country !== 'Brasil' ? `, ${esc(loc.country)}` : ''}</p>
-    <div>${aqiChip(loc.aqi)} <span class="note">${esc(loc.level?.label ?? 'No data')}</span></div>
+    <div>${aqiChip(loc.aqi)} <span class="note">${esc(loc.level?.label ?? 'Sem dados')}</span></div>
     <dl class="kv" style="margin-top:8px">
-      <dt>PM2.5</dt><dd>${fmt(loc.pm25, 1)} µg/m³</dd>
+      <dt>PM2,5</dt><dd>${fmt(loc.pm25, 1)} µg/m³</dd>
       <dt>CO</dt><dd>${fmt(loc.co)} µg/m³</dd>
-      <dt>Temperature</dt><dd>${fmt(loc.temp, 1)} °C</dd>
-      <dt>Humidity</dt><dd>${fmt(loc.rh)} %</dd>
-      <dt>Fire clusters ≤100 km</dt><dd>${loc.nearbyFires}</dd>
-      ${loc.watchpoint ? `<dt>Alert threshold</dt><dd>AQI ${loc.threshold}</dd>` : ''}
+      <dt>Temperatura</dt><dd>${fmt(loc.temp, 1)} °C</dd>
+      <dt>Umidade</dt><dd>${fmt(loc.rh)}%</dd>
+      <dt>Frentes de fogo a até 100 km</dt><dd>${loc.nearbyFires}</dd>
+      ${loc.watchpoint ? `<dt>Limite de alerta</dt><dd>IQA ${loc.threshold}</dd>` : ''}
     </dl>
-    <h3>US AQI forecast, next 48h (CAMS)</h3>
+    <h3>Previsão do IQA, próximas 48h (CAMS)</h3>
     <div class="chart" id="c-aqi"></div>
-    <h3>Fire smoke PM2.5, next 48h (transport model)</h3>
+    <h3>Fumaça das queimadas (PM2,5), próximas 48h (modelo)</h3>
     <div class="chart" id="c-smoke"></div>
-    <h3>AQI, recent history</h3>
+    <h3>IQA, histórico recente</h3>
     <div class="chart" id="c-hist"></div>
-    ${loc.watchpoint ? `<button class="btn" id="wp-del" type="button" style="margin-top:10px">Remove watch point</button>` : ''}
+    ${loc.watchpoint ? `<button class="btn" id="wp-del" type="button" style="margin-top:10px">Remover ponto monitorado</button>` : ''}
   `);
-  lineChart($('#c-aqi'), loc.forecast.map((f) => ({ t: new Date(f.t), v: f.aqi, extra: ` · PM2.5 ${fmt(f.pm25, 1)} µg/m³` })), { ref: 100, refLabel: 'AQI 100' });
-  lineChart($('#c-smoke'), loc.smoke.map((v, h) => ({ t: new Date(now + h * 3600000), v })), { unit: 'µg/m³', ref: 25, refLabel: 'alert 25 µg/m³', minMax: 30, color: '#6b5560' });
-  lineChart($('#c-hist'), loc.history.map((r) => ({ t: new Date(r.time), v: r.aqi })), { ref: 100, refLabel: 'AQI 100' });
+  lineChart($('#c-aqi'), loc.forecast.map((f) => ({ t: new Date(f.t), v: f.aqi, extra: ` · PM2,5 ${fmt(f.pm25, 1)} µg/m³` })), { ref: 100, refLabel: 'IQA 100' });
+  lineChart($('#c-smoke'), loc.smoke.map((v, h) => ({ t: new Date(now + h * 3600000), v })), { unit: 'µg/m³', ref: 25, refLabel: 'alerta 25 µg/m³', minMax: 30, color: '#6b5560' });
+  lineChart($('#c-hist'), loc.history.map((r) => ({ t: new Date(r.time), v: r.aqi })), { ref: 100, refLabel: 'IQA 100' });
   $('#wp-del')?.addEventListener('click', async () => {
     await fetch(`/api/watchpoints/${loc.id.replace('wp-', '')}`, { method: 'DELETE' });
     $('#detail').hidden = true;
@@ -484,39 +674,41 @@ function showLocation(id) {
 }
 
 async function showPoint(lat, lon) {
-  openDetail('<p class="note">Loading…</p>');
+  openDetail('<p class="note">Carregando…</p>');
   const p = await api(`point?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`);
   const w = p.weather;
+  const hit = vector?.hover?.kind === 'municipality' ? vector.hover.f : null;
   openDetail(`
-    <p class="title">${fmt(lat, 3)}, ${fmt(lon, 3)}</p>
-    ${p.inArea ? '' : '<p class="note">Outside the monitored area: values are extrapolated from the nearest grid edge.</p>'}
-    <div>${aqiChip(p.air.aqi)} <span class="note">${esc(p.air.level?.label ?? 'No data')} (CAMS, interpolated)</span></div>
+    <p class="title">${hit ? esc(hit.name) : `${fmt(lat, 3)}, ${fmt(lon, 3)}`}</p>
+    ${hit ? `<p class="note" style="margin-top:-4px">${fmt(lat, 3)}, ${fmt(lon, 3)}</p>` : ''}
+    ${p.inArea ? '' : '<p class="note">Fora da área monitorada: valores extrapolados da borda mais próxima da grade.</p>'}
+    <div>${aqiChip(p.air.aqi)} <span class="note">${esc(p.air.level?.label ?? 'Sem dados')} (CAMS, interpolado)</span></div>
     <dl class="kv" style="margin-top:8px">
-      <dt>PM2.5</dt><dd>${fmt(p.air.pm25, 1)} µg/m³</dd>
-      <dt>Aerosol optical depth</dt><dd>${fmt(p.air.aod, 2)}</dd>
-      <dt>Temperature</dt><dd>${fmt(w.temp, 1)} °C</dd>
-      <dt>Humidity</dt><dd>${fmt(w.rh)} %</dd>
-      <dt>Wind</dt><dd>${w.wind ? `${fmt(w.wind.speed)} km/h from ${compass(w.wind.from)}` : '–'}</dd>
-      <dt>Angström index</dt><dd>${fmt(w.angstrom, 2)} ${w.angstrom != null && w.angstrom < 2.5 ? '(fire-prone)' : ''}</dd>
+      <dt>PM2,5</dt><dd>${fmt(p.air.pm25, 1)} µg/m³</dd>
+      <dt>Profundidade óptica de aerossol</dt><dd>${fmt(p.air.aod, 2)}</dd>
+      <dt>Temperatura</dt><dd>${fmt(w.temp, 1)} °C</dd>
+      <dt>Umidade</dt><dd>${fmt(w.rh)}%</dd>
+      <dt>Vento</dt><dd>${w.wind ? `${fmt(w.wind.speed)} km/h de ${compass(w.wind.from)}` : '–'}</dd>
+      <dt>Índice de Angström</dt><dd>${fmt(w.angstrom, 2)} ${w.angstrom != null && w.angstrom < 2.5 ? '(favorável ao fogo)' : ''}</dd>
     </dl>
-    <h3>Probability of fire in this 0.5° cell</h3>
-    <dl class="kv">${p.ignition.map((d) => `<dt>${esc(d.date)}</dt><dd><b>${fmt(d.probability * 100)}%</b> · weather danger ${fmt(d.danger, 2)}</dd>`).join('')}</dl>
-    <h3>Fire smoke PM2.5 (transport model)</h3>
+    <h3>Probabilidade de fogo nesta célula de 0,5°</h3>
+    <dl class="kv">${p.ignition.map((d) => `<dt>${new Date(`${d.date}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short' })}</dt><dd><b>${fmt(d.probability * 100)}%</b> · risco meteorológico ${fmt(d.danger, 2)}</dd>`).join('')}</dl>
+    <h3>Fumaça das queimadas (PM2,5, modelo)</h3>
     <div class="chart" id="c-psmoke"></div>
-    <h3>US AQI forecast (CAMS)</h3>
+    <h3>Previsão do IQA (CAMS)</h3>
     <div class="chart" id="c-paqi"></div>
-    <h3>Nearest active fires</h3>
-    <dl class="kv">${p.nearestFires.map((c) => `<dt>${fmt(c.distanceKm)} km</dt><dd>${esc(c.municipality ? titleCase(c.municipality) : c.country)} · ${fmt(c.frp)} MW · ${c.detections} det.</dd>`).join('') || '<dd>None</dd>'}</dl>
+    <h3>Focos ativos mais próximos</h3>
+    <dl class="kv">${p.nearestFires.map((c) => `<dt>${fmt(c.distanceKm)} km</dt><dd>${esc(c.municipality ? titleCase(c.municipality) : countryPt(c.country))} · ${fmt(c.frp)} MW · ${c.detections} det.</dd>`).join('') || '<dd>Nenhum</dd>'}</dl>
     <form class="watch-form" id="watch-form">
-      <input name="name" placeholder="Name this place" required maxlength="80" aria-label="Watch point name" />
-      <input name="threshold" type="number" min="1" max="500" value="101" style="max-width:64px" aria-label="AQI threshold" title="Alert when AQI reaches" />
-      <button class="btn primary" type="submit">Watch</button>
+      <input name="name" placeholder="Dê um nome a este lugar" required maxlength="80" aria-label="Nome do ponto monitorado" value="${hit ? esc(hit.name) : ''}" />
+      <input name="threshold" type="number" min="1" max="500" value="101" style="max-width:64px" aria-label="Limite de IQA" title="Alertar quando o IQA chegar a" />
+      <button class="btn primary" type="submit">Monitorar</button>
     </form>
-    <p class="note">Get alerts for this place when AQI reaches the threshold, smoke is forecast, or fires get close.</p>
+    <p class="note">Receba alertas deste lugar quando o IQA chegar ao limite, houver previsão de fumaça ou o fogo se aproximar.</p>
   `);
   const now = Date.now();
-  lineChart($('#c-psmoke'), p.smoke.map((s) => ({ t: new Date(now + s.hours * 3600000), v: s.pm25 })), { unit: 'µg/m³', ref: 25, refLabel: 'alert 25 µg/m³', minMax: 30, color: '#6b5560' });
-  lineChart($('#c-paqi'), p.aqiForecast.map((f) => ({ t: new Date(f.t), v: f.aqi })), { ref: 100, refLabel: 'AQI 100' });
+  lineChart($('#c-psmoke'), p.smoke.map((s) => ({ t: new Date(now + s.hours * 3600000), v: s.pm25 })), { unit: 'µg/m³', ref: 25, refLabel: 'alerta 25 µg/m³', minMax: 30, color: '#6b5560' });
+  lineChart($('#c-paqi'), p.aqiForecast.map((f) => ({ t: new Date(f.t), v: f.aqi })), { ref: 100, refLabel: 'IQA 100' });
   $('#watch-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -526,7 +718,7 @@ async function showPoint(lat, lon) {
       body: JSON.stringify({ name: fd.get('name'), lat, lon, threshold: Number(fd.get('threshold')) }),
     });
     if (res.ok) {
-      toast({ severity: 1, title: 'Watch point added', message: `${fd.get('name')} will be evaluated in a few seconds.` });
+      toast({ severity: 1, title: 'Ponto monitorado adicionado', message: `${fd.get('name')} será avaliado em alguns segundos.` });
       setTimeout(refreshLocations, 4000);
     }
   });
@@ -534,66 +726,121 @@ async function showPoint(lat, lon) {
 
 map.on('click', (e) => showPoint(e.latlng.lat, e.latlng.lng));
 
-// ---------------------------------------------------------------- sidebar
+// ---------------------------------------------------------------- scoreboard & sidebars
 
-const barRows = (list, n = 8) => {
-  const max = list[0]?.count ?? 1;
-  return list
-    .slice(0, n)
-    .map((s) => `<div class="bar-row"><span>${esc(titleCase(s.name))}</span><div class="track"><div class="fill" style="width:${(100 * s.count) / max}%"></div></div><span class="n">${fmt(s.count)}</span></div>`)
+function renderScoreboard() {
+  const a = state.areas;
+  if (!a) return;
+  const br = a.countries.Brasil ?? [0, 0];
+  const others = Object.entries(a.countries).filter(([k]) => k !== 'Brasil');
+  const ot = others.reduce((s, [, e]) => s + e[0], 0);
+  const total = br[0] + ot || 1;
+  $('#sb-br-pct').textContent = fmt((100 * br[0]) / total, 1);
+  $('#sb-ot-pct').textContent = fmt((100 * ot) / total, 1);
+  $('#sb-br-n').textContent = `${fmt(br[0])} focos`;
+  $('#sb-ot-n').textContent = `${fmt(ot)} focos · ${others.length} países`;
+  $('#sb-bar .a').style.flexGrow = br[0];
+  $('#sb-bar .b').style.flexGrow = ot;
+  const biomes = Object.entries(a.biomes ?? {}).sort((x, y) => y[1][0] - x[1][0]);
+  const [topBiome, topE] = biomes[0] ?? [];
+  $('#headline').innerHTML = topBiome
+    ? `<em>${esc(topBiome)}</em> concentra ${fmt((100 * topE[0]) / (br[0] || 1))}% dos focos do Brasil`
+    : `<em>${fmt(total)}</em> focos de calor nas últimas 24 horas`;
+  const d = br[0] - br[1];
+  const pct = br[1] ? (100 * d) / br[1] : null;
+  $('#sb-left-note').innerHTML = `Brasil: <b class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '▲' : d < 0 ? '▼' : ''} ${pct == null ? signed(d) : `${fmt(Math.abs(pct))}%`}</b> em relação às 24h anteriores`;
+  $('#sb-updated').innerHTML = a.updated ? `atualizado às <b>${time(a.updated)}</b> · focos únicos, 24h` : '';
+}
+
+const barRows = (list, { wide = false, max = list[0]?.value || 1 } = {}) =>
+  list
+    .map(
+      (s) =>
+        `<div class="bar-row ${wide ? 'wide' : ''}" title="${esc(s.title ?? s.key)}"><span class="k">${esc(s.key)}</span><div class="track"><div class="fill ${s.down ? 'down' : ''}" style="width:${(100 * Math.abs(s.value)) / Math.abs(max)}%"></div></div><span class="n ${s.cls ?? ''}">${s.text ?? fmt(s.value)}</span></div>`,
+    )
     .join('');
-};
+
+function renderChanges() {
+  const a = state.areas;
+  if (!a || !state.geo) return;
+  const byCode = new Map(state.geo.states.map((s) => [s.code, s]));
+  const changes = Object.entries(a.states).map(([code, [n, prev]]) => ({ s: byCode.get(Number(code)), n, prev, d: n - prev }));
+  const region = { Brasil: 0, N: 0, NE: 0, CO: 0, SE: 0, S: 0 };
+  for (const c of changes) {
+    if (!c.s) continue;
+    region.Brasil += c.d;
+    region[REGIONS_BR[String(c.s.code)[0]]] += c.d;
+  }
+  $('#change-regions').innerHTML = Object.entries(region)
+    .map(([k, v]) => `<div><span class="h">${k}</span><span class="v ${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${signed(v)}</span></div>`)
+    .join('');
+  const ups = changes.filter((c) => c.d > 0).sort((x, y) => y.d - x.d).slice(0, 7);
+  const downs = changes.filter((c) => c.d < 0).sort((x, y) => x.d - y.d).slice(0, 5);
+  const max = Math.max(1, ...ups.map((c) => c.d), ...downs.map((c) => -c.d));
+  const row = (c, down) => ({ key: c.s?.uf ?? '?', title: `${c.s?.name}: ${fmt(c.prev)} → ${fmt(c.n)} focos`, value: c.d, text: signed(c.d), cls: down ? 'down' : 'up', down });
+  $('#change-up').innerHTML = barRows(ups.map((c) => row(c, false)), { max }) || '<p class="note">Nenhum estado com aumento.</p>';
+  $('#change-down').innerHTML = barRows(downs.map((c) => row(c, true)), { max }) || '<p class="note">Nenhum estado com queda.</p>';
+
+  const countries = Object.entries(a.countries)
+    .map(([k, [n]]) => ({ key: countryPt(k), value: n }))
+    .sort((x, y) => y.value - x.value)
+    .slice(0, 10);
+  $('#countries').innerHTML = barRows(countries, { wide: true });
+  const biomes = Object.entries(a.biomes ?? {})
+    .map(([k, [n]]) => ({ key: k, value: n }))
+    .sort((x, y) => y.value - x.value);
+  $('#biomes').innerHTML = barRows(biomes, { wide: true });
+}
 
 function renderFilterOptions(stats) {
   const sel = $('#fire-filter');
   const current = sel.value;
-  const opts = [['', 'All countries']];
-  for (const b of stats.byBiome) opts.push([`biome:${b.name}`, `Brazil – ${b.name} biome`]);
-  for (const c of stats.byCountry) if (c.name) opts.push([`country:${c.name}`, c.name === 'Brasil' ? 'Brazil (all biomes)' : c.name]);
+  const opts = [['', 'Todos os países']];
+  for (const b of stats.byBiome) opts.push([`biome:${b.name}`, `Brasil – bioma ${b.name}`]);
+  for (const c of stats.byCountry) if (c.name) opts.push([`country:${c.name}`, c.name === 'Brasil' ? 'Brasil (todos os biomas)' : countryPt(c.name)]);
   sel.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
   sel.value = opts.some(([v]) => v === current) ? current : '';
 }
 
 function renderStats(stats) {
-  const amazon = stats.byBiome.find((b) => b.name === 'Amazônia')?.count ?? 0;
-  const brazil = stats.byCountry.find((b) => b.name === 'Brasil')?.count ?? 0;
   renderFilterOptions(stats);
-  $('#tiles').innerHTML = [
-    [stats.last24h.detections, 'detections, all countries'],
-    [brazil, 'in Brazil'],
-    [amazon, 'in the Amazon biome'],
-  ]
-    .map(([v, l]) => `<div class="tile"><div class="v">${fmt(v)}</div><div class="l">${l}</div></div>`)
-    .join('');
   const today = new Date().toISOString().slice(0, 10);
+  const dayLabel = (d) => new Date(`${d}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
   barChart(
     $('#daily-chart'),
     stats.days.map((d) => ({
       label: d.day.slice(8),
       value: d.detections,
       partial: d.day === today,
-      tip: `<b>${d.day}</b>${d.day === today ? ' (so far)' : ''}<br>${fmt(d.detections)} detections, all satellites<br>${fmt(d.reference)} by reference satellite (${esc(stats.referenceSatellite)})`,
+      tip: `<b>${dayLabel(d.day)}</b>${d.day === today ? ' (parcial)' : ''}<br>${fmt(d.detections)} detecções, todos os satélites<br>${fmt(d.reference)} pelo satélite de referência (${esc(stats.referenceSatellite)})`,
     })),
   );
-  $('#daily-note').textContent = `All satellites, whole monitored area. ${fmt(stats.last24h.clusters)} active fire clusters in the last 24h. Today (faded) is partial.`;
-  $('#countries').innerHTML = barRows(stats.byCountry.map((c) => ({ ...c, name: c.name === 'Brasil' ? 'Brazil' : c.name })));
-  $('#states').innerHTML = barRows(stats.byState);
+  $('#daily-note').textContent = `${fmt(stats.last24h.clusters)} frentes de fogo ativas nas últimas 24h. Hoje (mais claro) ainda é parcial.`;
 }
 
-const KIND_LABEL = { 'aqi-current': 'Air quality', 'aqi-forecast': 'Forecast', 'aqi-rising': 'Rising', 'smoke-plume': 'Smoke plume', 'fire-nearby': 'Fire nearby' };
+const KIND_LABEL = { 'aqi-current': 'Qualidade do ar', 'aqi-forecast': 'Previsão', 'aqi-rising': 'Piora rápida', 'smoke-plume': 'Fumaça', 'fire-nearby': 'Fogo próximo' };
 
 function renderAlerts({ active }) {
   $('#alert-count').textContent = active.length;
+  $('#foot-alerts').textContent = `${active.length} ${active.length === 1 ? 'alerta ativo' : 'alertas ativos'} · ${state.locations.length || '–'} locais monitorados`;
   $('#alerts').innerHTML =
     active
       .map(
-        (a) => `<li style="--sev:${SEVERITY_COLORS[a.severity]}" data-lat="${a.lat}" data-lon="${a.lon}" data-loc="${esc(a.location_id)}">
-          <div class="t"><span class="pill" style="--c:${SEVERITY_COLORS[a.severity]}">${esc(KIND_LABEL[a.kind] ?? a.kind)}</span>${esc(a.title)}</div>
+        (a) => `<li style="--sev:${SEVERITY_COLORS[a.severity]}" data-loc="${esc(a.location_id)}">
+          <div class="t">${esc(a.title)}</div>
           <div class="m">${esc(a.message)}</div>
-          <div class="meta">since ${new Date(a.created_at).toLocaleString()}</div></li>`,
+          <div class="meta"><span class="pill" style="--c:${SEVERITY_COLORS[a.severity]}">${esc(KIND_LABEL[a.kind] ?? a.kind)}</span>desde ${time(a.created_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></li>`,
       )
-      .join('') || '<li class="empty">No active alerts.</li>';
+      .join('') || '<li class="empty">Nenhum alerta ativo.</li>';
   $('#alerts').querySelectorAll('li[data-loc]').forEach((li) => li.addEventListener('click', () => showLocation(li.dataset.loc)));
+  const top = active[0];
+  const pill = $('#top-alert');
+  pill.hidden = !top;
+  if (top) {
+    pill.style.setProperty('--sev', SEVERITY_COLORS[top.severity]);
+    pill.innerHTML = `<span class="sev"></span><b>${esc(top.title)}</b><span class="when">· ${time(top.created_at)}</span>`;
+    pill.onclick = () => showLocation(top.location_id);
+  }
 }
 
 function renderCities() {
@@ -602,7 +849,7 @@ function renderCities() {
     .map((l) => {
       const peak = Math.max(...l.forecast.map((f) => f.aqi ?? 0));
       const smoke = Math.max(0, ...l.smoke);
-      return `<tr data-id="${esc(l.id)}"><td>${esc(l.name)}${l.watchpoint ? ' ★' : ''}<div class="note" style="margin:0">${esc(l.country === 'Brasil' ? l.state : l.country ?? '')}</div></td><td>${aqiChip(l.aqi)}</td><td>${aqiChip(peak || null)}</td><td>${fmt(smoke)} µg/m³</td></tr>`;
+      return `<tr data-id="${esc(l.id)}"><td>${esc(l.name)}${l.watchpoint ? ' ★' : ''}<div class="place">${esc(l.country === 'Brasil' ? l.state : (l.country ?? ''))}</div></td><td>${aqiChip(l.aqi)}</td><td>${aqiChip(peak || null)}</td><td>${fmt(smoke)} µg/m³</td></tr>`;
     })
     .join('');
   $('#cities tbody').querySelectorAll('tr').forEach((tr) => tr.addEventListener('click', () => showLocation(tr.dataset.id)));
@@ -611,48 +858,55 @@ function renderCities() {
 function renderModel(ign) {
   const m = ign?.metrics;
   const pct = (v) => (v == null ? '–' : `${fmt(v * 100)}%`);
+  const COEF = {
+    intercept: 'intercepto', fireYesterday: 'fogo ontem', fireNeighbours: 'fogo nos vizinhos', olderActivity: 'atividade anterior', downwindPressure: 'pressão a favor do vento',
+    weatherDanger: 'risco meteorológico', 'danger×fire': 'risco × fogo', 'danger×neighbours': 'risco × vizinhos',
+  };
   $('#model').innerHTML = m
-    ? `<p class="note" style="margin-top:0">A logistic regression on fire history, wind-driven spread and weather danger, retrained every refresh. Back-test: trained on ${m.trainDays} earlier days, scored on <b>${esc(m.testDay)}</b>.</p>
+    ? `<p class="lede">Regressão logística sobre histórico de fogo, propagação pelo vento e risco meteorológico, retreinada a cada atualização. Teste: treinada em ${m.trainDays} dias anteriores e avaliada em <b>${new Date(`${m.testDay}T12:00Z`).toLocaleDateString('pt-BR')}</b>.</p>
       <dl class="kv">
-        <dt>AUC (model)</dt><dd><span class="metric">${fmt(m.auc, 3)}</span></dd>
-        <dt>AUC (persistence)</dt><dd>${fmt(m.baselineAuc, 3)} <span class="note">“burned yesterday ⇒ burns today”</span></dd>
-        <dt>Hit rate @ top-k</dt><dd>${pct(m.precisionAtK)} vs ${pct(m.baselinePrecisionAtK)} baseline</dd>
-        <dt>Cells evaluated</dt><dd>${fmt(m.cellsEvaluated)} (${fmt(m.fireCells)} with fire)</dd>
+        <dt>AUC do modelo</dt><dd><span class="metric">${fmt(m.auc, 3)}</span></dd>
+        <dt>AUC da persistência</dt><dd>${fmt(m.baselineAuc, 3)} <span class="note">“queimou ontem ⇒ queima hoje”</span></dd>
+        <dt>Acertos no top-k</dt><dd>${pct(m.precisionAtK)} contra ${pct(m.baselinePrecisionAtK)} da persistência</dd>
+        <dt>Células avaliadas</dt><dd>${fmt(m.cellsEvaluated)} (${fmt(m.fireCells)} com fogo)</dd>
       </dl>
-      <details style="margin-top:8px"><summary class="note">Coefficients</summary><dl class="kv">${Object.entries(ign.coefficients)
-        .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${fmt(v, 3)}</dd>`)
+      <details style="margin-top:8px"><summary class="note">Coeficientes</summary><dl class="kv">${Object.entries(ign.coefficients)
+        .map(([k, v]) => `<dt>${esc(COEF[k] ?? k)}</dt><dd>${fmt(v, 3)}</dd>`)
         .join('')}</dl></details>`
-    : '<p class="note">Model not trained yet (needs a few days of history).</p>';
+    : '<p class="note">Modelo ainda não treinado (precisa de alguns dias de histórico).</p>';
 }
 
 function renderStatus(s) {
-  const t = s.updated.fires ? new Date(s.updated.fires).toLocaleTimeString() : '–';
   const errs = Object.keys(s.errors);
   $('#coverage-note').textContent = s.firms
-    ? 'Coverage: South America (INPE) + Mexico, Central America & Caribbean (NASA FIRMS).'
-    : 'Coverage: South America (INPE). Set FIRMS_MAP_KEY on the server to add Mexico, Central America & the Caribbean.';
-  $('#status').innerHTML = `Hotspots updated ${t}${errs.length ? ` · <span style="color:var(--accent)">issues: ${esc(errs.join(', '))}</span>` : ''}`;
+    ? 'Cobertura: América do Sul (INPE) + México, América Central e Caribe (NASA FIRMS).'
+    : 'Cobertura de focos: América do Sul (INPE). Configure FIRMS_MAP_KEY no servidor para incluir México, América Central e Caribe.';
+  $('#status').innerHTML = `${s.updated.fires ? `Focos atualizados às ${time(s.updated.fires)}` : 'Aguardando dados'}${errs.length ? ` · <span style="color:var(--accent)">problemas: ${esc(errs.join(', '))}</span>` : ''}`;
 }
 
-// ---------------------------------------------------------------- time slider
+// ---------------------------------------------------------------- time bar
 
 function hourLabel(h) {
-  if (!h) return 'now';
-  return `+${h}h · ${new Date(Date.now() + h * 3600000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  const t = new Date(Date.now() + h * 3600000);
+  return h ? `+${h}h · ${time(t, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : `Agora · ${time(t)}`;
 }
+$('#ticks').innerHTML = [0, 12, 24, 36, 48].map((h) => `<span>${h ? `+${h}h` : 'agora'}</span>`).join('');
 
 let gridReq = 0;
 async function setHour(h) {
   state.hour = h;
+  $('#hour').value = h;
   $('#hour-label').textContent = hourLabel(h);
+  $('#live').classList.toggle('on', h === 0);
   const req = ++gridReq;
   const grid = await api(`grid?hours=${h}`);
   if (req !== gridReq) return;
   state.grid = grid;
   drawWind();
-  drawField();
+  updateView();
 }
 $('#hour').addEventListener('input', (e) => setHour(Number(e.target.value)));
+$('#live').addEventListener('click', () => setHour(0));
 
 let playTimer = null;
 $('#play').addEventListener('click', () => {
@@ -662,33 +916,66 @@ $('#play').addEventListener('click', () => {
     $('#play').textContent = '▶';
     return;
   }
+  if (!METRICS[state.metric].timed) setMetric('fumaca');
   $('#play').textContent = '❚❚';
-  playTimer = setInterval(() => {
-    const el = $('#hour');
-    const next = (Number(el.value) + 3) % 51;
-    el.value = next;
-    setHour(next);
-  }, 1200);
+  playTimer = setInterval(() => setHour((state.hour + 3) % 51), 1200);
 });
 
 // ---------------------------------------------------------------- controls
 
-document.querySelectorAll('[data-layer]').forEach((cb) =>
-  cb.addEventListener('change', () => (cb.checked ? layers[cb.dataset.layer].addTo(map) : layers[cb.dataset.layer].remove())),
-);
+function setMetric(metric) {
+  state.metric = metric;
+  document.querySelectorAll('#metric-seg button').forEach((b) => b.classList.toggle('on', b.dataset.metric === metric));
+  const more = $('#metric-more');
+  const inMore = [...more.options].some((o) => o.value === metric);
+  more.value = inMore ? metric : '';
+  more.classList.toggle('on', inMore);
+  updateView();
+}
+document.querySelectorAll('#metric-seg button').forEach((b) => b.addEventListener('click', () => setMetric(b.dataset.metric)));
+$('#metric-more').addEventListener('change', (e) => e.target.value && setMetric(e.target.value));
+
+document.querySelectorAll('[data-layer]').forEach((cb) => cb.addEventListener('change', syncLayers));
+$('#layers-btn').addEventListener('click', () => {
+  const panel = $('#layers');
+  panel.hidden = !panel.hidden;
+  $('#layers-btn').setAttribute('aria-expanded', String(!panel.hidden));
+});
 $('#fire-hours').addEventListener('change', loadFires);
 $('#fire-filter').addEventListener('change', loadFires);
-$('#region').addEventListener('change', (e) => {
-  const r = state.regions?.[e.target.value];
-  if (r) map.flyToBounds([[r.bbox.south, r.bbox.west], [r.bbox.north, r.bbox.east]], { duration: 0.8 });
-});
 $('#wind-level').addEventListener('change', (e) => {
   state.windLevel = e.target.value;
   drawWind();
 });
-$('#field').addEventListener('change', (e) => {
-  state.field = e.target.value;
-  drawField();
+
+function fitRegion(key, animate = true) {
+  const r = state.regions?.[key];
+  if (!r) return;
+  document.querySelectorAll('#region button').forEach((b) => b.classList.toggle('on', b.dataset.region === key));
+  const bounds = [[r.bbox.south, r.bbox.west], [r.bbox.north, r.bbox.east]];
+  // Leave room on the right for the call-out boxes of the small states.
+  const opts = { paddingTopLeft: [10, 60], paddingBottomRight: [key === 'brazil' ? 110 : 10, 10] };
+  animate ? map.flyToBounds(bounds, { ...opts, duration: 0.8 }) : map.fitBounds(bounds, opts);
+}
+document.querySelectorAll('#region button').forEach((b) => b.addEventListener('click', () => fitRegion(b.dataset.region)));
+
+// Theme: follows the system unless the viewer picks one.
+const savedTheme = (() => {
+  try {
+    return localStorage.getItem('theme');
+  } catch {
+    return null;
+  }
+})();
+if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+$('#theme-btn').addEventListener('click', () => {
+  const next = dark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem('theme', next);
+  } catch {}
+  drawWind();
+  updateView();
 });
 
 // ---------------------------------------------------------------- alerts: live stream + notifications
@@ -696,7 +983,7 @@ $('#field').addEventListener('change', (e) => {
 function toast(a) {
   const el = document.createElement('div');
   el.className = 'toast';
-  el.style.setProperty('--sev', SEVERITY_COLORS[a.severity] ?? '#78716c');
+  el.style.setProperty('--sev', SEVERITY_COLORS[a.severity] ?? '#8a8680');
   el.innerHTML = `<b>${esc(a.title)}</b><div class="note">${esc(a.message)}</div>`;
   $('#toasts').append(el);
   setTimeout(() => el.remove(), 10000);
@@ -718,7 +1005,7 @@ function connectStream() {
   es.addEventListener('alert', (e) => {
     const { type, alert } = JSON.parse(e.data);
     if (type !== 'resolved') {
-      const title = `${type === 'escalated' ? 'Escalated: ' : ''}${alert.title}`;
+      const title = `${type === 'escalated' ? 'Agravado: ' : ''}${alert.title}`;
       toast({ ...alert, title });
       if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body: alert.message, tag: alert.key });
     }
@@ -739,37 +1026,47 @@ async function refreshLocations() {
 }
 
 async function refreshAll() {
-  const [status, stats, alerts, clusters, ignition, smoke] = await Promise.all([
+  const [status, stats, alerts, clusters, ignition, smoke, areas, fires24] = await Promise.all([
     api('status'),
     api('stats'),
     api('alerts'),
     api('clusters'),
     api('predictions/ignition'),
     api('predictions/smoke'),
+    api('areas'),
+    api(firesUrl(24, '')),
   ]);
   const firstLoad = !state.bbox;
   state.bbox = status.config.bbox;
   state.regions = status.config.regions;
-  if (firstLoad) {
-    const r = state.regions[$('#region').value];
-    map.fitBounds([[r.bbox.south, r.bbox.west], [r.bbox.north, r.bbox.east]]);
-  }
+  if (firstLoad) fitRegion('brazil', false);
   state.clusters = clusters.clusters;
   state.ignition = ignition;
   state.smoke = smoke;
+  state.areas = areas;
+  state.fires24 = rowsOf(fires24);
   renderStatus(status);
   renderStats(stats);
-  renderAlerts(alerts);
   renderModel(ignition);
+  renderScoreboard();
+  renderChanges();
   drawSpread();
   await Promise.all([loadFires(), refreshLocations(), setHour(state.hour)]);
+  renderAlerts(alerts);
+  syncLayers();
 }
 
 async function boot() {
+  if (!state.geo) {
+    state.geo = decodeGeo(await fetch('geo/mapa.json').then((r) => r.json()));
+    vector = new VectorMap(state.geo, { onHover: hoverCard });
+    vector.addTo(map);
+  }
   try {
     await refreshAll();
   } catch (err) {
-    $('#status').textContent = 'Waiting for the first data refresh…';
+    console.error(err);
+    $('#status').textContent = 'Aguardando a primeira atualização dos dados…';
     setTimeout(boot, 5000);
     return;
   }

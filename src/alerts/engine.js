@@ -16,7 +16,9 @@ export const SMOKE_ALERT_UG = 25;
 export const FIRE_NEARBY_KM = 25;
 export const FIRE_NEARBY_MIN_FRP = 50;
 
-const fmtTime = (iso) => new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const fmtTime = (iso) =>
+  new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' (Brasília)';
+const br = (v, d = 0) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d, minimumFractionDigits: d });
 
 /**
  * Pure evaluation: returns the list of conditions currently true for one location.
@@ -43,8 +45,8 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
       severity: lvl.rank,
       level: lvl.key,
       value: aqiNow,
-      title: `${lvl.label} air in ${loc.name}`,
-      message: `US AQI is ${Math.round(aqiNow)} (PM2.5 ${pmNow?.toFixed(1) ?? '?'} µg/m³). ${advice(lvl.rank)}`,
+      title: `Qualidade do ar ${lvl.label.toLowerCase()} em ${loc.name}`,
+      message: `IQA (padrão EUA) em ${Math.round(aqiNow)} (PM2,5 ${pmNow == null ? '?' : br(pmNow, 1)} µg/m³). ${advice(lvl.rank)}`,
     });
   }
 
@@ -63,8 +65,8 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
         severity: peakLvl.rank,
         level: peakLvl.key,
         value: peak.v,
-        title: `Air quality forecast to worsen in ${loc.name}`,
-        message: `AQI expected to reach ${Math.round(peak.v)} (${peakLvl.label}) around ${fmtTime(peak.t)}; now ${aqiNow == null ? 'n/a' : Math.round(aqiNow)}.`,
+        title: `Previsão de piora do ar em ${loc.name}`,
+        message: `O IQA deve chegar a ${Math.round(peak.v)} (${peakLvl.label.toLowerCase()}) por volta de ${fmtTime(peak.t)}; agora está em ${aqiNow == null ? '–' : Math.round(aqiNow)}.`,
       });
     }
     const past = air.us_aqi[idxNow - 6];
@@ -76,8 +78,8 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
         severity: Math.max(1, lvl.rank),
         level: lvl.key,
         value: aqiNow - past,
-        title: `Air quality deteriorating fast in ${loc.name}`,
-        message: `AQI rose from ${Math.round(past)} to ${Math.round(aqiNow)} in the last 6 hours.`,
+        title: `Qualidade do ar piorando rápido em ${loc.name}`,
+        message: `O IQA subiu de ${Math.round(past)} para ${Math.round(aqiNow)} nas últimas 6 horas.`,
       });
     }
   }
@@ -92,11 +94,11 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
       severity,
       level: aqiLevels[severity].key,
       value: smokePeak.v,
-      title: `Smoke plume heading to ${loc.name}`,
+      title: `Fumaça a caminho de ${loc.name}`,
       message:
         eta === 0
-          ? `Fire smoke over ${loc.name} now; model estimates up to ${Math.round(smokePeak.v)} µg/m³ of fire PM2.5 within ${smokePeak.h}h.`
-          : `Smoke transport model expects fire smoke in ~${eta}h, peaking at ~${Math.round(smokePeak.v)} µg/m³ PM2.5 in ${smokePeak.h}h.`,
+          ? `Fumaça de queimadas sobre ${loc.name} agora; o modelo estima até ${Math.round(smokePeak.v)} µg/m³ de PM2,5 das queimadas nas próximas ${smokePeak.h}h.`
+          : `O modelo de transporte prevê fumaça em ~${eta}h, com pico de ~${Math.round(smokePeak.v)} µg/m³ de PM2,5 em ${smokePeak.h}h.`,
     });
   }
 
@@ -114,8 +116,8 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
       severity,
       level: aqiLevels[severity].key,
       value: c.frp,
-      title: `Active fire near ${loc.name}`,
-      message: `${near.length} active fire cluster(s) within ${FIRE_NEARBY_KM} km; the largest is ${d.toFixed(0)} km away with ${Math.round(c.frp)} MW of radiative power.`,
+      title: `Fogo ativo perto de ${loc.name}`,
+      message: `${near.length} ${near.length === 1 ? 'foco agrupado' : 'focos agrupados'} a até ${FIRE_NEARBY_KM} km; o maior está a ${d.toFixed(0)} km, com ${br(c.frp)} MW de potência radiativa.`,
     });
   }
   return out;
@@ -124,11 +126,11 @@ export function evaluateLocation(loc, air, now, smoke = [], clusters = []) {
 function advice(rank) {
   return [
     '',
-    'Unusually sensitive people should limit prolonged outdoor exertion.',
-    'Children, elderly and people with heart or lung disease should reduce outdoor activity.',
-    'Everyone should reduce prolonged outdoor exertion; sensitive groups should avoid it.',
-    'Avoid outdoor activity; keep windows closed and use filtration if possible.',
-    'Health emergency: stay indoors with filtered air.',
+    'Pessoas muito sensíveis devem evitar esforço prolongado ao ar livre.',
+    'Crianças, idosos e pessoas com doenças cardíacas ou respiratórias devem reduzir atividades ao ar livre.',
+    'Todos devem reduzir esforço prolongado ao ar livre; grupos sensíveis devem evitá-lo.',
+    'Evite atividades ao ar livre; mantenha as janelas fechadas e use filtragem de ar se possível.',
+    'Emergência de saúde: fique em ambientes fechados com ar filtrado.',
   ][rank];
 }
 
@@ -189,7 +191,7 @@ export class AlertEngine extends EventEmitter {
   async notify({ type, alert }) {
     if (!this.webhookUrl) return;
     const icon = ['🟢', '🟡', '🟠', '🔴', '🟣', '🟤'][alert.severity] ?? '⚠️';
-    const text = `${icon} ${type === 'escalated' ? '[ESCALATED] ' : ''}${alert.title}\n${alert.message}`;
+    const text = `${icon} ${type === 'escalated' ? '[AGRAVADO] ' : ''}${alert.title}\n${alert.message}`;
     // `text` is understood by Slack/Mattermost/Google Chat, `content` by Discord.
     await fetch(this.webhookUrl, {
       method: 'POST',

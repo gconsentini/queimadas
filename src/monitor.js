@@ -210,6 +210,38 @@ export class Monitor {
     };
   }
 
+  /**
+   * Unique fires (one per pixel per day) in the last 24h and in the 24h before,
+   * by Brazilian municipality (IBGE code), state (IBGE code prefix), country and biome.
+   * Each entry is [last 24h, previous 24h, total FRP in MW over the last 24h].
+   */
+  areas() {
+    const now = Date.now();
+    const windows = [[], []];
+    for (const h of this.hotspots) {
+      const w = Math.floor((now - Date.parse(h.time)) / (24 * H));
+      if (w === 0 || w === 1) windows[w].push(h);
+    }
+    const out = { municipalities: {}, states: {}, countries: {}, biomes: {} };
+    const add = (group, key, w, frp) => {
+      const e = (out[group][key] ??= [0, 0, 0]);
+      e[w]++;
+      if (w === 0) e[2] += frp ?? 0;
+    };
+    windows.forEach((list, w) => {
+      list.sort((a, b) => b.time.localeCompare(a.time));
+      for (const h of dedupeDaily(list)) {
+        add('countries', h.country, w, h.frp);
+        if (h.biome) add('biomes', h.biome, w, h.frp);
+        if (h.country !== 'Brasil' || !h.municipalityId) continue;
+        add('municipalities', h.municipalityId, w, h.frp);
+        add('states', String(h.municipalityId).slice(0, 2), w, h.frp);
+      }
+    });
+    for (const group of Object.values(out)) for (const e of Object.values(group)) e[2] = Math.round(e[2]);
+    return { updated: this.updated.fires ?? null, ...out };
+  }
+
   /** Weather + air quality + fire danger on the coarse grid at `hours` from now. */
   gridSnapshot(hours = 0) {
     const t = new Date(Date.now() + hours * H);

@@ -1,130 +1,179 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Queimadas Monitor</title>
+  <title>Queimadas ao vivo</title>
+  <meta name="description" content="Focos de calor, fumaça e qualidade do ar na Amazônia, no Brasil e na América Latina, com previsões e alertas." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Faustina:wght@400;500&family=Geist:wght@400;500;600;700&display=swap" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true">🔥</span>
-      <div>
-        <h1>Queimadas Monitor</h1>
-        <p class="sub">Fires, smoke &amp; air quality in the Amazon, Brazil and Latin America</p>
-      </div>
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1 3.5 5 5.6 5 10.2A5 5 0 0 1 7 12.5c0-1.9.9-3.4 2-4.5.1 1.5.8 2.6 1.9 3.1C10.6 7.6 11.3 4.6 12 2Z" /></svg>
+      <span class="wordmark">queimadas</span>
     </div>
-    <label class="region-pick">Region
-      <select id="region" aria-label="Region">
-        <option value="amazon">Legal Amazon</option>
-        <option value="brazil">Brazil</option>
-        <option value="south-america" selected>South America</option>
-        <option value="latin-america">Latin America</option>
-      </select>
-    </label>
-    <div class="status" id="status">Loading…</div>
-    <button class="btn" id="notify-btn" type="button">🔔 Enable notifications</button>
+    <nav class="seg" id="region" aria-label="Região">
+      <button type="button" data-region="amazon">Amazônia Legal</button>
+      <button type="button" data-region="brazil" class="on">Brasil</button>
+      <button type="button" data-region="south-america">América do Sul</button>
+      <button type="button" data-region="latin-america">América Latina</button>
+    </nav>
+    <div class="top-actions">
+      <span class="status" id="status">Carregando…</span>
+      <button class="btn" id="notify-btn" type="button">🔔 Ativar alertas</button>
+      <button class="icon-btn" id="theme-btn" type="button" aria-label="Alternar tema claro/escuro" title="Tema">◐</button>
+    </div>
   </header>
 
+  <section class="scoreboard" id="scoreboard" aria-label="Resumo das últimas 24 horas">
+    <div class="side left">
+      <div class="who">Brasil</div>
+      <div class="big"><span id="sb-br-pct">–</span><small>%</small></div>
+      <div class="sub" id="sb-br-n"></div>
+    </div>
+    <div class="middle">
+      <h1 class="headline" id="headline">Focos de calor nas últimas 24 horas</h1>
+      <div class="split" id="sb-bar"><div class="a"></div><div class="b"></div></div>
+      <div class="split-foot"><span id="sb-left-note"></span><span id="sb-updated"></span></div>
+    </div>
+    <div class="side right">
+      <div class="who">Outros países</div>
+      <div class="big"><span id="sb-ot-pct">–</span><small>%</small></div>
+      <div class="sub" id="sb-ot-n"></div>
+    </div>
+  </section>
+
   <main class="layout">
-    <aside class="sidebar" id="sidebar">
+    <aside class="col left" id="sidebar">
       <section class="card">
-        <h2>Last 24 hours</h2>
-        <div class="tiles" id="tiles"></div>
-        <h3>Detections per day</h3>
+        <h2>Focos por dia</h2>
+        <p class="lede">Todas as detecções de satélite, área monitorada inteira</p>
         <div id="daily-chart" class="chart"></div>
         <p class="note" id="daily-note"></p>
       </section>
 
       <section class="card">
-        <h2>Alerts <span class="badge" id="alert-count">0</span></h2>
-        <ul class="alerts" id="alerts"></ul>
+        <h2>O que mudou em 24 horas</h2>
+        <p class="lede">Focos únicos nas últimas 24h, comparados às 24h anteriores</p>
+        <div class="change-grid" id="change-regions"></div>
+        <h3>Onde os focos mais cresceram</h3>
+        <div id="change-up"></div>
+        <h3>Onde mais caíram</h3>
+        <div id="change-down"></div>
       </section>
 
       <section class="card">
-        <h2>Air quality by city</h2>
-        <div class="table-scroll"><table class="cities" id="cities">
-          <thead><tr><th>City</th><th>AQI now</th><th>Max 48h</th><th>Smoke model</th></tr></thead>
-          <tbody></tbody>
-        </table></div>
-      </section>
-
-      <section class="card">
-        <h2>Prediction model</h2>
+        <h2>Modelo de previsão</h2>
         <div id="model"></div>
       </section>
 
       <section class="card">
-        <h2>Detections by country (24h)</h2>
+        <h2>Por país e bioma</h2>
         <div id="countries"></div>
-        <h3>Brazilian states</h3>
-        <div id="states"></div>
+        <h3>Biomas do Brasil</h3>
+        <div id="biomes"></div>
         <p class="note" id="coverage-note"></p>
-      </section>
-
-      <section class="card about">
-        <h2>Sources</h2>
-        <p>Hotspots: <a href="https://terrabrasilis.dpi.inpe.br/queimadas/portal/" target="_blank" rel="noopener">INPE Programa Queimadas</a> (South America) and <a href="https://firms.modaps.eosdis.nasa.gov/" target="_blank" rel="noopener">NASA FIRMS</a> (Mexico, Central America &amp; Caribbean, when configured).
-          Weather: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
-          Air quality: CAMS forecast via Open-Meteo. Spread, ignition and smoke forecasts are this app's own models.
-          They are experimental and do not replace official warnings from the civil defence (Defesa Civil).</p>
       </section>
     </aside>
 
     <section class="mapwrap">
       <div id="map"></div>
 
-      <div class="panel layers" id="layers">
-        <h2>Layers</h2>
-        <label><input type="checkbox" data-layer="fires" checked /> Fire hotspots</label>
-        <div class="sub-ctl">
-          <select id="fire-hours" aria-label="Hotspot window">
-            <option value="6">last 6h</option>
-            <option value="24" selected>last 24h</option>
-            <option value="72">last 3 days</option>
-          </select>
-          <select id="fire-filter" aria-label="Country or biome">
-            <option value="" selected>All countries</option>
-          </select>
+      <div class="map-top">
+        <div class="seg small" id="metric-seg" role="tablist" aria-label="Mapa">
+          <button type="button" data-metric="focos" class="on">Focos</button>
+          <button type="button" data-metric="fumaca">Fumaça</button>
+          <button type="button" data-metric="iqa">Qualidade do ar</button>
+          <label class="more">
+            <select id="metric-more" aria-label="Mais mapas">
+              <option value="" selected>Mais mapas</option>
+              <option value="probabilidade">Previsão de novos focos</option>
+              <option value="risco">Risco meteorológico de fogo</option>
+              <option value="pm25">PM2,5 (CAMS)</option>
+              <option value="temp">Temperatura</option>
+              <option value="umidade">Umidade relativa</option>
+            </select>
+          </label>
         </div>
-        <label><input type="checkbox" data-layer="spread" checked /> Spread forecast (6/12/24h)</label>
-        <label><input type="checkbox" data-layer="wind" checked /> Wind</label>
-        <div class="sub-ctl">
-          <select id="wind-level" aria-label="Wind level">
-            <option value="10m">surface (10 m)</option>
-            <option value="850hPa">smoke level (850 hPa)</option>
-          </select>
-        </div>
-        <label><input type="checkbox" data-layer="cities" checked /> Cities &amp; watch points</label>
-        <h3>Background field</h3>
-        <select id="field" aria-label="Background field">
-          <option value="smoke" selected>Smoke forecast (model PM2.5)</option>
-          <option value="ignition">New-fire probability</option>
-          <option value="aqi">Air quality index (CAMS)</option>
-          <option value="pm25">PM2.5 (CAMS)</option>
-          <option value="danger">Fire weather danger</option>
-          <option value="temp">Temperature</option>
-          <option value="rh">Relative humidity</option>
-          <option value="none">None</option>
-        </select>
-        <div id="legend" class="legend"></div>
+        <button class="pill-alert" id="top-alert" type="button" hidden></button>
+        <button class="btn layers-btn" id="layers-btn" type="button" aria-expanded="false" aria-controls="layers">Camadas</button>
       </div>
 
-      <div class="panel timebar">
-        <label for="hour">Forecast</label>
-        <input type="range" id="hour" min="0" max="48" step="3" value="0" />
-        <output id="hour-label">now</output>
-        <button class="btn small" id="play" type="button" aria-label="Play forecast">▶</button>
+      <div class="panel layers" id="layers" hidden>
+        <label><input type="checkbox" data-layer="fires" checked /> Pontos de foco</label>
+        <div class="sub-ctl">
+          <select id="fire-hours" aria-label="Janela dos focos">
+            <option value="6">últimas 6h</option>
+            <option value="24" selected>últimas 24h</option>
+            <option value="72">últimos 3 dias</option>
+          </select>
+          <select id="fire-filter" aria-label="País ou bioma">
+            <option value="" selected>Todos os países</option>
+          </select>
+        </div>
+        <label><input type="checkbox" data-layer="spread" checked /> Propagação prevista (6/12/24h)</label>
+        
+        <label><input type="checkbox" data-layer="cities" checked /> Cidades monitoradas (IQA)</label>
+        <p class="note">Pontos, propagação e cidades aparecem ao aproximar o mapa.</p>
+        <label><input type="checkbox" data-layer="wind" /> Vento</label>
+        <div class="sub-ctl">
+          <select id="wind-level" aria-label="Nível do vento">
+            <option value="10m">superfície (10 m)</option>
+            <option value="850hPa">nível da fumaça (850 hPa)</option>
+          </select>
+        </div>
       </div>
+
+      <div class="panel legend" id="legend"></div>
 
       <div class="panel detail" id="detail" hidden>
-        <button class="close" id="detail-close" type="button" aria-label="Close">×</button>
+        <button class="close" id="detail-close" type="button" aria-label="Fechar">×</button>
         <div id="detail-body"></div>
       </div>
+
+      <div class="timebar" id="timebar">
+        <output id="hour-label">agora</output>
+        <button class="icon-btn" id="play" type="button" aria-label="Reproduzir previsão">▶</button>
+        <div class="track-wrap">
+          <input type="range" id="hour" min="0" max="48" step="3" value="0" aria-label="Horas à frente" />
+          <div class="ticks" id="ticks" aria-hidden="true"></div>
+        </div>
+        <button class="live" id="live" type="button"><span class="dot"></span>Ao vivo</button>
+      </div>
     </section>
+
+    <aside class="col right">
+      <section class="card">
+        <h2>Alertas ao vivo <span class="badge" id="alert-count">0</span></h2>
+        <ul class="alerts" id="alerts"></ul>
+      </section>
+      <section class="card">
+        <h2>Qualidade do ar nas cidades</h2>
+        <div class="table-scroll"><table class="cities" id="cities">
+          <thead><tr><th>Cidade</th><th>IQA agora</th><th>Máx. 48h</th><th>Fumaça</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <p class="note">IQA no padrão dos EUA (CAMS). Fumaça: pico de PM2,5 das queimadas previsto pelo modelo em 48h.</p>
+      </section>
+      <section class="card about">
+        <h2>Fontes</h2>
+        <p>Focos: <a href="https://terrabrasilis.dpi.inpe.br/queimadas/portal/" target="_blank" rel="noopener">INPE – Programa Queimadas</a> (América do Sul) e <a href="https://firms.modaps.eosdis.nasa.gov/" target="_blank" rel="noopener">NASA FIRMS</a> (México, América Central e Caribe, quando configurado).
+          Malhas: <a href="https://servicodados.ibge.gov.br/api/docs/malhas" target="_blank" rel="noopener">IBGE</a> e Natural Earth.
+          Clima: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>. Qualidade do ar: previsão CAMS via Open-Meteo.
+          Propagação, novos focos e fumaça são modelos próprios e experimentais; não substituem os avisos oficiais da Defesa Civil.</p>
+      </section>
+    </aside>
   </main>
+
+  <footer class="foot">
+    <span><span class="live-dot"></span><span id="foot-alerts">–</span></span>
+    <span>Dados: INPE · IBGE · Open-Meteo · CAMS</span>
+  </footer>
 
   <div id="tooltip" class="tooltip" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>

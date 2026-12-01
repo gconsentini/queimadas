@@ -34,6 +34,7 @@ export function parseDailyCsv(text, bbox = config.bbox) {
       time: c[col.data_hora_gmt].replace(' ', 'T') + 'Z',
       satellite: c[col.satelite],
       municipality: c[col.municipio],
+      municipalityId: c[col.municipio_id] ? Number(c[col.municipio_id]) : null,
       state: c[col.estado],
       country: c[col.pais],
       biome: c[col.bioma] || null,

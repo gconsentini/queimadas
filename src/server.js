@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,10 +18,7 @@ export function createApp({ monitor, alerts, db }) {
     for (const res of sseClients) res.write(msg);
   });
 
-  const json = (res, status, body) => {
-    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(body));
-  };
+  const json = (res, status, body) => send(res, status, JSON.stringify(body), { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
 
   const readBody = (req) =>
     new Promise((resolve, reject) => {
@@ -41,6 +39,7 @@ export function createApp({ monitor, alerts, db }) {
   const routes = {
     'GET /api/status': () => monitor.status(),
     'GET /api/stats': () => monitor.stats(),
+    'GET /api/areas': () => monitor.areas(),
     'GET /api/fires': (q) => monitor.fires({ hours: Math.min(Number(q.get('hours') ?? 24), 24 * config.fireHistoryDays), filter: q.get('filter') ?? '' }),
     'GET /api/clusters': () => ({ clusters: monitor.clusters }),
     'GET /api/grid': (q) => monitor.gridSnapshot(Math.max(-24, Math.min(Number(q.get('hours') ?? 0), 66))),
@@ -92,7 +91,7 @@ export function createApp({ monitor, alerts, db }) {
         return Array.isArray(out) ? json(res, out[0], out[1]) : json(res, 200, out);
       }
       if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not found' });
-      return serveStatic(url.pathname, res);
+      return serveStatic(url.pathname, req, res);
     } catch (err) {
       console.error(err);
       return json(res, 500, { error: err.message });
@@ -100,7 +99,18 @@ export function createApp({ monitor, alerts, db }) {
   };
 }
 
-async function serveStatic(pathname, res) {
+/** Sends a body, gzipped when the client accepts it and it is worth it. */
+function send(res, status, body, headers) {
+  const accepts = /\bgzip\b/.test(res.req?.headers['accept-encoding'] ?? '');
+  if (accepts && body.length > 1024) {
+    res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+    return res.end(gzipSync(body));
+  }
+  res.writeHead(status, headers);
+  res.end(body);
+}
+
+async function serveStatic(pathname, req, res) {
   const rel = normalize(pathname === '/' ? 'index.html' : pathname.slice(1));
   if (rel.startsWith('..')) {
     res.writeHead(403).end();
@@ -108,8 +118,10 @@ async function serveStatic(pathname, res) {
   }
   try {
     const body = await readFile(join(PUBLIC, rel));
-    res.writeHead(200, { 'Content-Type': MIME[extname(rel)] ?? 'application/octet-stream' });
-    res.end(body);
+    const headers = { 'Content-Type': MIME[extname(rel)] ?? 'application/octet-stream' };
+    // The map geometry is large and only changes with a rebuild.
+    if (rel.startsWith('geo/')) headers['Cache-Control'] = 'public, max-age=86400';
+    send(res, 200, body, headers);
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
   }

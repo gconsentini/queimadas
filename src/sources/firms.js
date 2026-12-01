@@ -40,7 +40,7 @@ export function parseFirmsCsv(text, source, bbox = config.bbox) {
       satellite: SATELLITE[c[col.satellite]] ?? c[col.satellite],
       municipality: null,
       state: null,
-      country: 'Mexico, Central America & Caribbean',
+      country: 'México, América Central e Caribe',
       biome: null,
       daysNoRain: null,
       precip: null,
