@@ -232,6 +232,12 @@ export const VectorMap = L.Layer.extend({
    *   globe: {value, dot} | null               box for "other countries"
    * }
    */
+  /** Smooth translucent field (e.g. smoke) drawn over the whole map; cheap to swap every frame. */
+  setOverlay(overlay) {
+    this.overlay = overlay;
+    this._schedule?.();
+  },
+
   setView(view) {
     this.view = view;
     // New colours (or a theme switch): regroup the municipality fills.
@@ -355,6 +361,18 @@ export const VectorMap = L.Layer.extend({
       ctx.lineWidth = px(0.5);
       this.munGroups.forEach((g, i) => visible(g.bbox) && ctx.stroke(borders[i]));
       ctx.globalAlpha = 1;
+    }
+
+    if (this.overlay) {
+      const o = this.overlay;
+      screen();
+      ctx.imageSmoothingEnabled = true;
+      const x0 = o.bbox.west * t.ax + t.bx;
+      const x1 = o.bbox.east * t.ax + t.bx;
+      const y0 = toY(o.bbox.north) * t.ay + t.by;
+      const y1 = toY(o.bbox.south) * t.ay + t.by;
+      ctx.drawImage(o.canvas, x0, y0, x1 - x0, y1 - y0);
+      geo();
     }
 
     // State borders.

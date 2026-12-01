@@ -17,6 +17,7 @@ Real-time monitoring, short-term prediction and air-quality alerts for the fires
 - **Alerts:** bad air quality now or in the forecast, fast-rising AQI, incoming smoke plumes and fires close to cities. They show in the app, as browser notifications and through an optional Slack/Discord webhook.
 - **Watch points:** click anywhere on the map to receive alerts for that place.
 - **Interface in Brazilian Portuguese**, with a vector choropleth map (no basemap tiles) in the style of election-results maps: every Brazilian municipality is coloured by the selected metric (fires, smoke, air quality, fire risk, …), with state labels, call-out boxes for the small north-eastern states, hover cards and a forecast time bar.
+- **Animated wind and smoke:** wind is drawn as flowing particle trails (surface or 850 hPa), and the smoke forecast as a continuous cloud interpolated between forecast hours, so playing the time bar shows plumes drifting smoothly over the next 48h.
 
 No npm dependencies are needed. It runs on Node.js ≥ 22.5 only (it uses the built-in `fetch`, `node:sqlite` and `node:test`). No API keys are needed either; the only optional one is NASA FIRMS, for fires north of South America.
 
@@ -161,6 +162,7 @@ src/
   alerts/engine.js     alert rules, de-duplication, webhook
 public/                Leaflet map front end (no build step)
   vectormap.js         canvas choropleth of municipalities, states and countries
+  flow.js              animated wind particles
   geo/mapa.json        IBGE municipal/state meshes + Natural Earth countries
 scripts/build-geo.js   rebuilds public/geo/mapa.json
 test/                  node:test unit tests (offline, synthetic data)

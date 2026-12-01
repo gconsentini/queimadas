@@ -1,5 +1,6 @@
 /* global L */
 import { VectorMap, decodeGeo } from './vectormap.js';
+import { FlowLayer } from './flow.js';
 
 const $ = (sel) => document.querySelector(sel);
 const api = (path) => fetch(`/api/${path}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} ${path}`))));
@@ -152,7 +153,7 @@ const fireRenderer = L.canvas({ padding: 0.3 });
 const layers = {
   fires: L.featureGroup(),
   spread: L.layerGroup(),
-  wind: L.layerGroup(),
+  wind: new FlowLayer(),
   cities: L.layerGroup(),
 };
 // Fire points and spread ellipses only make sense once the map is zoomed in.
@@ -227,10 +228,7 @@ function nodeSampler(key) {
 }
 
 function fieldSampler(metric) {
-  if (metric === 'fumaca') {
-    const snap = nearestSmokeSnapshot();
-    return snap && cellSampler(snap.cells, state.smoke.grid.step, state.smoke.grid.bbox);
-  }
+  if (metric === 'fumaca') return smokeSampler(state.hour);
   if (metric === 'probabilidade') {
     const day = ignitionDay();
     return day && cellSampler(day.cells, state.ignition.grid.step, state.ignition.grid.bbox);
@@ -238,9 +236,106 @@ function fieldSampler(metric) {
   return NODE_KEY[metric] ? nodeSampler(NODE_KEY[metric]) : null;
 }
 
-function nearestSmokeSnapshot() {
+/** The two smoke snapshots around an hour and the blend between them. */
+function smokeBracket(hour) {
   const snaps = state.smoke?.snapshots ?? [];
-  return snaps.reduce((best, s) => (!best || Math.abs(s.hours - state.hour) < Math.abs(best.hours - state.hour) ? s : best), null);
+  if (!snaps.length) return null;
+  let a = snaps[0];
+  let b = snaps[0];
+  for (const s of snaps) {
+    if (s.hours <= hour) a = s;
+    if (s.hours >= hour) {
+      b = s;
+      break;
+    }
+    b = s;
+  }
+  const f = b.hours > a.hours ? (hour - a.hours) / (b.hours - a.hours) : 0;
+  return { a, b, f: Math.min(1, Math.max(0, f)) };
+}
+
+// Each snapshot's cells unpacked into a dense grid once.
+const smokeGrids = new WeakMap();
+function smokeGrid(snap) {
+  if (!smokeGrids.has(snap)) {
+    const { step, bbox } = state.smoke.grid;
+    const rows = Math.ceil((bbox.north - bbox.south) / step);
+    const cols = Math.ceil((bbox.east - bbox.west) / step);
+    const arr = new Float32Array(rows * cols);
+    for (const c of snap.cells) {
+      const r = Math.floor((c[0] - bbox.south) / step);
+      const k = Math.floor((c[1] - bbox.west) / step);
+      if (r >= 0 && r < rows && k >= 0 && k < cols) arr[r * cols + k] = c[2];
+    }
+    smokeGrids.set(snap, { arr, rows, cols });
+  }
+  return smokeGrids.get(snap);
+}
+
+/** Smoke PM2.5 at any fractional hour, blending the two nearest forecast snapshots. */
+function smokeSampler(hour) {
+  const br = smokeBracket(hour);
+  if (!br) return null;
+  const { step, bbox } = state.smoke.grid;
+  const A = smokeGrid(br.a);
+  const B = smokeGrid(br.b);
+  const { rows, cols } = A;
+  return (lat, lon) => {
+    const fr = Math.min(Math.max((lat - bbox.south) / step - 0.5, 0), rows - 1);
+    const fc = Math.min(Math.max((lon - bbox.west) / step - 0.5, 0), cols - 1);
+    const r0 = Math.floor(fr);
+    const c0 = Math.floor(fc);
+    const r1 = Math.min(r0 + 1, rows - 1);
+    const c1 = Math.min(c0 + 1, cols - 1);
+    const dr = fr - r0;
+    const dc = fc - c0;
+    const at = (g) => g.arr[r0 * cols + c0] * (1 - dr) * (1 - dc) + g.arr[r0 * cols + c1] * (1 - dr) * dc + g.arr[r1 * cols + c0] * dr * (1 - dc) + g.arr[r1 * cols + c1] * dr * dc;
+    return br.f ? at(A) * (1 - br.f) + at(B) * br.f : at(A);
+  };
+}
+
+/** Continuous translucent smoke cloud over the whole map, for a fractional hour. */
+function smokeOverlay(hour) {
+  const sampler = smokeSampler(hour);
+  if (!sampler) return null;
+  const { bbox } = state.smoke.grid;
+  const spec = METRICS.fumaca;
+  // Colour stops at the scale's breaks, interpolated in between.
+  const stops = spec.steps.map((v, i) => [v, [1, 3, 5].map((k) => parseInt(palette(spec)[i + 1].slice(k, k + 2), 16))]);
+  const W = 320;
+  const yN = merc(bbox.north);
+  const yS = merc(bbox.south);
+  const H = Math.round((W * (yN - yS)) / (((bbox.east - bbox.west) * Math.PI) / 180));
+  // One canvas and pixel buffer reused across frames, so playback makes no garbage.
+  const canvas = (smokeOverlay.canvas ??= document.createElement('canvas'));
+  if (canvas.width !== W || canvas.height !== H) {
+    canvas.width = W;
+    canvas.height = H;
+    smokeOverlay.img = null;
+  }
+  const ctx = canvas.getContext('2d');
+  const img = (smokeOverlay.img ??= ctx.createImageData(W, H));
+  img.data.fill(0);
+  for (let py = 0; py < H; py++) {
+    const y = yN - ((py + 0.5) / H) * (yN - yS);
+    const lat = (Math.atan(Math.sinh(y)) * 180) / Math.PI;
+    for (let px = 0; px < W; px++) {
+      const v = sampler(lat, bbox.west + ((px + 0.5) / W) * (bbox.east - bbox.west));
+      if (!(v > 2)) continue;
+      let k = 0;
+      while (k < stops.length - 1 && v > stops[k + 1][0]) k++;
+      const [v0, c0] = stops[k];
+      const [v1, c1] = stops[Math.min(k + 1, stops.length - 1)];
+      const t = v1 > v0 ? Math.min(1, Math.max(0, (v - v0) / (v1 - v0))) : 1;
+      const o = (py * W + px) * 4;
+      img.data[o] = c0[0] + (c1[0] - c0[0]) * t;
+      img.data[o + 1] = c0[1] + (c1[1] - c0[1]) * t;
+      img.data[o + 2] = c0[2] + (c1[2] - c0[2]) * t;
+      img.data[o + 3] = 255 * Math.min(0.85, (v - 2) / 30);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return { canvas, bbox };
 }
 
 function ignitionDay() {
@@ -342,9 +437,12 @@ function updateView() {
   const colors = new Map([...values].map(([id, v]) => [id, binColor(spec, v)]));
   const othersTotal = Object.entries(areas?.countries ?? {}).reduce((s, [k, e]) => (k === 'Brasil' ? s : s + e[0]), 0);
 
+  const smoke = state.metric === 'fumaca';
+  vector.setOverlay(smoke ? smokeOverlay(state.hour) : null);
   vector.setView({
-    munColor: (m) => colors.get(m.id),
-    raster: buildRaster(spec, sampler),
+    // Smoke is drawn as one continuous cloud, so municipalities stay plain land under it.
+    munColor: smoke ? () => null : (m) => colors.get(m.id),
+    raster: smoke ? null : buildRaster(spec, sampler),
     stateLabel: (s) => {
       const v = state.stateValues.get(s.code);
       if (state.metric === 'focos') {
@@ -385,8 +483,7 @@ function renderLegend() {
       <div class="row"><span class="sq" style="--c:${DOWN()}"></span><b>${fmt(down)}</b> com menos</div>
       <div class="row note" style="margin:0">${fmt(any)} municípios com focos · cor dos estados = tendência</div>`;
   } else if (state.metric === 'fumaca') {
-    const snap = nearestSmokeSnapshot();
-    extra = snap ? `<div class="note">Modelo de transporte, ${snap.hours ? `+${snap.hours}h` : 'agora'} · ${time(snap.time, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>` : '';
+    extra = state.smoke?.snapshots?.length ? '<div class="note">Modelo de transporte, interpolado entre as previsões · linhas animadas = vento</div>' : '';
   } else if (state.metric === 'probabilidade') {
     const d = ignitionDay();
     extra = d ? `<div class="note">Para ${new Date(`${d.date}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'short' })} · só perto de focos recentes</div>` : '';
@@ -519,20 +616,7 @@ function clusterPopup(c) {
 // ---------------------------------------------------------------- wind
 
 function drawWind() {
-  layers.wind.clearLayers();
-  if (!state.grid) return;
-  const ink = dark() ? '#d6d3d1' : '#44403c';
-  for (const n of state.grid.nodes) {
-    const sp = state.windLevel === '10m' ? n.windSpeed : n.wind850Speed;
-    const dir = state.windLevel === '10m' ? n.windDir : n.wind850Dir;
-    if (sp == null || dir == null) continue;
-    const len = 10 + Math.min(26, sp * 0.9);
-    const rot = (dir + 180) % 360; // the arrow points where the air goes
-    const svg = `<svg width="44" height="44" viewBox="-22 -22 44 44" style="transform:rotate(${rot}deg)">
-      <line x1="0" y1="${len / 2}" x2="0" y2="${-len / 2}" stroke="${ink}" stroke-width="1.5" stroke-linecap="round" opacity="0.75"/>
-      <path d="M0 ${-len / 2 - 2} l-4 7 h8 z" fill="${ink}" opacity="0.75"/></svg>`;
-    L.marker([n.lat, n.lon], { icon: L.divIcon({ className: 'wind-arrow', html: svg, iconSize: [44, 44], iconAnchor: [22, 22] }), interactive: false, keyboard: false }).addTo(layers.wind);
-  }
+  layers.wind.setField(state.grid, state.windLevel);
 }
 
 // ---------------------------------------------------------------- cities
@@ -900,38 +984,72 @@ function renderStatus(s) {
 // ---------------------------------------------------------------- time bar
 
 function hourLabel(h) {
+  h = Math.round(h);
   const t = new Date(Date.now() + h * 3600000);
   return h ? `+${h}h · ${time(t, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : `Agora · ${time(t)}`;
 }
 $('#ticks').innerHTML = [0, 12, 24, 36, 48].map((h) => `<span>${h ? `+${h}h` : 'agora'}</span>`).join('');
 
+// Weather and air-quality grids come in 3-hour steps; the smoke cloud is
+// interpolated, so it moves smoothly at any fractional hour.
+const GRID_STEP = 3;
 let gridReq = 0;
-async function setHour(h) {
+let gridHour = null;
+async function setHour(h, { force = false } = {}) {
   state.hour = h;
   $('#hour').value = h;
   $('#hour-label').textContent = hourLabel(h);
   $('#live').classList.toggle('on', h === 0);
+  if (vector && state.metric === 'fumaca') vector.setOverlay(smokeOverlay(h));
+  const gh = Math.round(h / GRID_STEP) * GRID_STEP;
+  if (gh === gridHour && !force) return;
+  gridHour = gh;
   const req = ++gridReq;
-  const grid = await api(`grid?hours=${h}`);
+  const grid = await api(`grid?hours=${gh}`);
   if (req !== gridReq) return;
   state.grid = grid;
   drawWind();
   updateView();
 }
-$('#hour').addEventListener('input', (e) => setHour(Number(e.target.value)));
-$('#live').addEventListener('click', () => setHour(0));
+$('#hour').addEventListener('input', (e) => {
+  stopPlay();
+  setHour(Number(e.target.value));
+});
+$('#live').addEventListener('click', () => {
+  stopPlay();
+  setHour(0);
+});
 
-let playTimer = null;
+// Playback: about 4 forecast hours per second, with a short pause at the end.
+const PLAY_RATE = 4;
+let playRaf = null;
+function stopPlay() {
+  cancelAnimationFrame(playRaf);
+  playRaf = null;
+  $('#play').textContent = '▶';
+}
 $('#play').addEventListener('click', () => {
-  if (playTimer) {
-    clearInterval(playTimer);
-    playTimer = null;
-    $('#play').textContent = '▶';
-    return;
-  }
+  if (playRaf) return stopPlay();
   if (!METRICS[state.metric].timed) setMetric('fumaca');
   $('#play').textContent = '❚❚';
-  playTimer = setInterval(() => setHour((state.hour + 3) % 51), 1200);
+  let last = performance.now();
+  let hold = 0;
+  const tick = (now) => {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (hold > 0) {
+      hold -= dt;
+      if (hold <= 0) setHour(0);
+    } else {
+      const next = state.hour + dt * PLAY_RATE;
+      if (next >= 48) {
+        setHour(48);
+        hold = 1.2;
+      } else setHour(next);
+    }
+    playRaf = requestAnimationFrame(tick);
+  };
+  playRaf = requestAnimationFrame(tick);
 });
 
 // ---------------------------------------------------------------- controls
@@ -987,7 +1105,7 @@ $('#theme-btn').addEventListener('click', () => {
   try {
     localStorage.setItem('theme', next);
   } catch {}
-  drawWind();
+  if (map.hasLayer(layers.wind)) layers.wind.reset();
   updateView();
 });
 
@@ -1064,7 +1182,7 @@ async function refreshAll() {
   renderScoreboard();
   renderChanges();
   drawSpread();
-  await Promise.all([loadFires(), refreshLocations(), setHour(state.hour)]);
+  await Promise.all([loadFires(), refreshLocations(), setHour(state.hour, { force: true })]);
   renderAlerts(alerts);
   syncLayers();
 }

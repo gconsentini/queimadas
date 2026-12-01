@@ -120,7 +120,7 @@
         
         <label><input type="checkbox" data-layer="cities" checked /> Cidades monitoradas (IQA)</label>
         <p class="note">Pontos, propagação e cidades aparecem ao aproximar o mapa.</p>
-        <label><input type="checkbox" data-layer="wind" /> Vento</label>
+        <label><input type="checkbox" data-layer="wind" checked /> Vento (animado)</label>
         <div class="sub-ctl">
           <select id="wind-level" aria-label="Nível do vento">
             <option value="10m">superfície (10 m)</option>
@@ -140,7 +140,7 @@
         <output id="hour-label">agora</output>
         <button class="icon-btn" id="play" type="button" aria-label="Reproduzir previsão">▶</button>
         <div class="track-wrap">
-          <input type="range" id="hour" min="0" max="48" step="3" value="0" aria-label="Horas à frente" />
+          <input type="range" id="hour" min="0" max="48" step="any" value="0" aria-label="Horas à frente" />
           <div class="ticks" id="ticks" aria-hidden="true"></div>
         </div>
         <button class="live" id="live" type="button"><span class="dot"></span>Ao vivo</button>

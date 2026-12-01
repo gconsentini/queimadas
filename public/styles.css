@@ -262,7 +262,6 @@ table.cities { width: 100%; border-collapse: collapse; font-size: 12px; font-var
 
 .city-dot { border-radius: 50%; border: 2px solid var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 .city-dot.watch { border-style: dashed; border-color: var(--ink); }
-.wind-arrow { pointer-events: none; }
 
 .foot { display: flex; justify-content: space-between; gap: 12px; padding: 4px 20px 8px; color: var(--ink-3); font-size: 12px; }
 .foot .live-dot { margin-right: 6px; }
