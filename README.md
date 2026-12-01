@@ -139,7 +139,7 @@ The defaults use about 6,000 Open-Meteo calls a day, within the free tier (10,00
 |---|---|
 | `GET /api/status` | Last refresh times and errors |
 | `GET /api/stats` | Detections per day, by state and by biome |
-| `GET /api/areas` | Unique fires in the last 24h and the 24h before, by municipality (IBGE code), state, country and biome |
+| `GET /api/areas` | Unique fires in the last 24h and the 24h before, by municipality (IBGE code), state, country and biome; also `brazilDaily`, unique fires in Brazil for each of the last 7 days |
 | `GET /api/fires?hours=24&filter=country:Bolivia` | Hotspots, collapsed to one per pixel per day. `filter` takes `country:<name>` or `biome:<name>` |
 | `GET /api/clusters?limit=` | Fire clusters with spread forecasts, largest first (optional limit) |
 | `GET /api/grid?hours=0` | Weather, wind, danger and air quality on the grid, at +N hours |

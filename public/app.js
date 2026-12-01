@@ -825,29 +825,153 @@ map.on('click', (e) => showPoint(e.latlng.lat, e.latlng.lng));
 
 // ---------------------------------------------------------------- scoreboard & sidebars
 
+const statesByCount = () => {
+  const byCode = new Map(state.geo.states.map((g) => [g.code, g]));
+  return Object.entries(state.areas.states)
+    .map(([code, [n, prev]]) => ({ s: byCode.get(Number(code)), n, prev }))
+    .filter((x) => x.s)
+    .sort((x, y) => y.n - x.n);
+};
+const arrow = (d) => (d > 0 ? '▲' : d < 0 ? '▼' : '');
+const pctChange = (now, before) => (before ? (100 * (now - before)) / before : null);
+const deltaText = (pct) => `<b class="${pct > 0 ? 'up' : pct < 0 ? 'down' : ''}">${arrow(pct)} ${fmt(Math.abs(pct))}%</b>`;
+
+/** Header, left and centre: today's fire situation against yesterday and the past week. */
 function renderScoreboard() {
   const a = state.areas;
-  if (!a) return;
-  const br = a.countries.Brasil ?? [0, 0];
-  const others = Object.entries(a.countries).filter(([k]) => k !== 'Brasil');
-  const ot = others.reduce((s, [, e]) => s + e[0], 0);
-  const total = br[0] + ot || 1;
-  $('#sb-br-pct').textContent = fmt((100 * br[0]) / total, 1);
-  $('#sb-ot-pct').textContent = fmt((100 * ot) / total, 1);
-  $('#sb-br-n').textContent = `${fmt(br[0])} focos`;
-  $('#sb-ot-n').textContent = `${fmt(ot)} focos · ${others.length} países`;
-  $('#sb-bar .a').style.flexGrow = br[0];
-  $('#sb-bar .b').style.flexGrow = ot;
-  const biomes = Object.entries(a.biomes ?? {}).sort((x, y) => y[1][0] - x[1][0]);
-  const [topBiome, topE] = biomes[0] ?? [];
-  $('#headline').innerHTML = topBiome
-    ? `<em>${esc(topBiome)}</em> concentra ${fmt((100 * topE[0]) / (br[0] || 1))}% dos focos do Brasil`
-    : `<em>${fmt(total)}</em> focos de calor nas últimas 24 horas`;
-  const d = br[0] - br[1];
-  const pct = br[1] ? (100 * d) / br[1] : null;
-  $('#sb-left-note').innerHTML = `Brasil: <b class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '▲' : d < 0 ? '▼' : ''} ${pct == null ? signed(d) : `${fmt(Math.abs(pct))}%`}</b> em relação às 24h anteriores`;
-  $('#sb-updated').innerHTML = a.updated ? `atualizado às <b>${time(a.updated)}</b> · focos únicos, 24h` : '';
+  if (!a || !state.geo) return;
+  const daily = a.brazilDaily?.length ? a.brazilDaily : [a.countries.Brasil?.[0] ?? 0];
+  const n = daily[0];
+  const prev = a.countries.Brasil?.[1] ?? daily[1] ?? 0;
+  const week = daily.slice(1);
+  const avg = week.length ? week.reduce((x, y) => x + y, 0) / week.length : null;
+  const vsYesterday = pctChange(n, prev);
+  const vsWeek = avg ? pctChange(n, avg) : null;
+  $('#sb-fires').textContent = fmt(n);
+  $('#sb-fire-deltas').innerHTML = [
+    vsYesterday == null ? null : `${deltaText(vsYesterday)} vs. 24h anteriores`,
+    vsWeek == null ? null : `${deltaText(vsWeek)} vs. média de ${week.length} dias`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const max = Math.max(1, ...daily);
+  $('#sb-spark').innerHTML = [...daily]
+    .reverse()
+    .map((v, i, arr) => {
+      const ago = arr.length - 1 - i;
+      return `<i class="${ago ? '' : 'now'}" style="height:${Math.max(6, (100 * v) / max)}%" title="${ago ? `${ago === 1 ? '24 a 48h atrás' : `há ${ago} dias`}` : 'últimas 24h'}: ${fmt(v)} focos"></i>`;
+    })
+    .join('');
+
+  // Headline: direction of the change and the states driving it.
+  const top = statesByCount();
+  const names = (list) => list.slice(0, 2).map((x) => x.s.name).join(' e ');
+  const risers = [...top].filter((x) => x.n > x.prev).sort((x, y) => y.n - y.prev - (x.n - x.prev));
+  const fallers = [...top].filter((x) => x.n < x.prev).sort((x, y) => x.n - x.prev - (y.n - y.prev));
+  const share = n ? (100 * top.slice(0, 2).reduce((t, x) => t + x.n, 0)) / n : 0;
+  $('#headline').innerHTML =
+    vsYesterday != null && vsYesterday >= 5 && risers.length
+      ? `Focos <em>sobem ${fmt(vsYesterday)}%</em> no Brasil, puxados por ${esc(names(risers))}`
+      : vsYesterday != null && vsYesterday <= -5 && fallers.length
+        ? `Focos <em class="cool">caem ${fmt(-vsYesterday)}%</em> no Brasil, com queda maior em ${esc(names(fallers))}`
+        : `Focos estáveis no Brasil; <em>${esc(names(top))}</em> concentram ${fmt(share)}%`;
+  const fronts = state.stats?.last24h?.clusters;
+  const biggest = state.clusters.find((c) => c.country === 'Brasil' && c.municipality);
+  $('#sb-dek').innerHTML = [
+    fronts != null ? `<b>${fmt(fronts)}</b> frentes de fogo ativas na área monitorada` : null,
+    biggest ? `a mais intensa em <b>${esc(titleCase(biggest.municipality))}</b> (${esc(titleCase(biggest.state))}), ${fmt(biggest.frp)} MW` : null,
+    a.updated ? `atualizado às ${time(a.updated)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
+
+const brazilCities = () => state.locations.filter((l) => l.country === 'Brasil');
+const SMOKE_ALERT = 25; // µg/m³, same as the smoke-plume alert
+
+/** Header, right: people exposed, as monitored Brazilian cities with unhealthy air now or smoke on the way. */
+function renderAirBand() {
+  const cities = brazilCities();
+  if (!cities.length) return;
+  const bad = cities.filter((l) => l.aqi > 100);
+  const smoky = cities.filter((l) => Math.max(0, ...l.smoke) >= SMOKE_ALERT);
+  $('#sb-air').textContent = fmt(bad.length);
+  $('#sb-air-unit').textContent = bad.length === 1 ? 'cidade com ar insalubre' : 'cidades com ar insalubre';
+  $('#sb-air-sub').innerHTML = `<b>${fmt(smoky.length)}</b> com fumaça prevista em 48h · ${fmt(cities.length)} monitoradas`;
+  const worst = [...cities].sort((x, y) => (y.aqi ?? -1) - (x.aqi ?? -1))[0];
+  $('#sb-worst').innerHTML = worst?.aqi != null ? `Pior agora: ${aqiChip(worst.aqi)} <button type="button" data-id="${esc(worst.id)}">${esc(worst.name)}/${esc(worst.state)}</button>` : '';
+  $('#sb-worst button')?.addEventListener('click', (e) => showLocation(e.target.dataset.id));
+}
+
+/** Each state's share of Brazil's fires, as one stacked bar plus a ranking. */
+function renderStateShare() {
+  const top = statesByCount();
+  const total = top.reduce((t, x) => t + x.n, 0);
+  if (!total) return;
+  const shades = palette(METRICS.focos).slice(1).reverse(); // darkest first
+  const lead = top.slice(0, shades.length);
+  const rest = total - lead.reduce((t, x) => t + x.n, 0);
+  const seg = (c, n, label, title) => `<i style="--c:${c};flex-grow:${n}" title="${esc(title)}: ${fmt((100 * n) / total, 1)}%">${(100 * n) / total >= 9 ? `<span>${esc(label)} ${fmt((100 * n) / total)}%</span>` : ''}</i>`;
+  $('#state-share').innerHTML = lead.map((x, i) => seg(shades[i], x.n, x.s.uf, x.s.name)).join('') + (rest ? seg('var(--land)', rest, 'Outros', 'Outros estados') : '');
+  $('#state-rank').innerHTML = barRows(top.slice(0, 8).map((x) => ({ key: x.s.uf, title: `${x.s.name}: ${fmt(x.n)} focos`, value: x.n, text: `${fmt((100 * x.n) / total)}%` })));
+}
+
+/** Next 24 hours: municipalities most likely to see new fires tomorrow and cities where smoke is arriving. */
+function renderNext() {
+  const ign = state.ignition;
+  const day = ign?.days?.find((d) => d.offset === 1) ?? ign?.days?.at(-1);
+  if (day && state.geo) {
+    const sample = cellSampler(day.cells, ign.grid.step, ign.grid.bbox);
+    const seen = new Set();
+    // Only municipalities without fires now: where already-burning places would
+    // otherwise fill the list, since the model is near-certain fire persists there.
+    const ranked = state.geo.municipalities
+      .filter((m) => !state.areas?.municipalities[m.id]?.[0])
+      .map((m) => ({ m, p: sample(m.label[0], m.label[1]), prev: state.areas?.municipalities[m.id]?.[1] ?? 0 }))
+      .sort((x, y) => y.p - x.p)
+      .filter(({ m }) => {
+        // One municipality per model cell, so the list is not five neighbours.
+        const k = `${Math.floor(m.label[0] / ign.grid.step)},${Math.floor(m.label[1] / ign.grid.step)}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 5);
+    const byCode = new Map(state.geo.states.map((g) => [g.code, g]));
+    $('#next-ignition-day').textContent = `· ${new Date(`${day.date}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })}`;
+    $('#next-ignition').innerHTML = ranked
+      .map(
+        ({ m, p, prev }) =>
+          `<li><button type="button" data-lat="${m.label[0]}" data-lon="${m.label[1]}">${esc(m.name)} <span class="place">${esc(byCode.get(Math.floor(m.id / 100000))?.uf ?? '')}</span></button><span class="v">${p >= 0.99 ? '>99' : fmt(p * 100)}%</span><span class="sub">sem focos nas últimas 24h${prev ? ` · ${fmt(prev)} nas 24h anteriores` : ''}</span></li>`,
+      )
+      .join('');
+  }
+  const arriving = brazilCities()
+    .map((l) => {
+      const next = l.smoke.slice(0, 24);
+      const at = next.findIndex((v) => v >= SMOKE_ALERT);
+      return { l, at, peak: Math.max(0, ...next) };
+    })
+    .filter((x) => x.at >= 0)
+    .sort((x, y) => x.at - y.at || y.peak - x.peak)
+    .slice(0, 5);
+  $('#next-smoke').innerHTML = arriving.length
+    ? arriving
+        .map(
+          ({ l, at, peak }) =>
+            `<li><button type="button" data-id="${esc(l.id)}">${esc(l.name)} <span class="place">${esc(l.state)}</span></button><span class="v">${fmt(peak)} µg/m³</span><span class="sub">${at === 0 ? 'já acima de 25 µg/m³' : `a partir de ~${at}h (${time(Date.now() + at * 3600000)})`} · pico em 24h</span></li>`,
+        )
+        .join('')
+    : `<li class="sub">Nenhuma cidade monitorada com fumaça acima de ${SMOKE_ALERT} µg/m³ nas próximas 24h.</li>`;
+}
+$('#next-ignition').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) map.setView([Number(b.dataset.lat), Number(b.dataset.lon)], Math.max(map.getZoom(), 8));
+});
+$('#next-smoke').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) showLocation(b.dataset.id);
+});
 
 const barRows = (list, { wide = false, max = list[0]?.value || 1 } = {}) =>
   list
@@ -883,6 +1007,9 @@ function renderChanges() {
     .sort((x, y) => y.value - x.value)
     .slice(0, 10);
   $('#countries').innerHTML = barRows(countries, { wide: true });
+  const all = Object.values(a.countries).reduce((t, e) => t + e[0], 0);
+  const br = a.countries.Brasil?.[0] ?? 0;
+  $('#share-note').innerHTML = all ? `Brasil tem <b>${fmt((100 * br) / all, 1)}%</b> dos focos únicos da área monitorada (${fmt(br)} de ${fmt(all)}), 24h` : '';
   const biomes = Object.entries(a.biomes ?? {})
     .map(([k, [n]]) => ({ key: k, value: n }))
     .sort((x, y) => y.value - x.value);
@@ -1106,6 +1233,7 @@ $('#theme-btn').addEventListener('click', () => {
     localStorage.setItem('theme', next);
   } catch {}
   if (map.hasLayer(layers.wind)) layers.wind.reset();
+  renderStateShare();
   updateView();
 });
 
@@ -1154,6 +1282,8 @@ async function refreshLocations() {
   state.locations = (await api('locations')).locations;
   drawCities();
   renderCities();
+  renderAirBand();
+  renderNext();
 }
 
 async function refreshAll() {
@@ -1176,11 +1306,13 @@ async function refreshAll() {
   state.smoke = smoke;
   state.areas = areas;
   state.fires24 = rowsOf(fires24);
+  state.stats = stats;
   renderStatus(status);
   renderStats(stats);
   renderModel(ignition);
   renderScoreboard();
   renderChanges();
+  renderStateShare();
   drawSpread();
   await Promise.all([loadFires(), refreshLocations(), setHour(state.hour, { force: true })]);
   renderAlerts(alerts);

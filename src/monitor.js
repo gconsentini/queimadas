@@ -218,10 +218,18 @@ export class Monitor {
   areas() {
     const now = Date.now();
     const windows = [[], []];
+    // Unique fires in Brazil for each of the last 7 rolling 24h windows (index 0 = last 24h).
+    const history = Array.from({ length: 7 }, () => []);
     for (const h of this.hotspots) {
       const w = Math.floor((now - Date.parse(h.time)) / (24 * H));
       if (w === 0 || w === 1) windows[w].push(h);
+      if (w >= 0 && w < 7 && h.country === 'Brasil') history[w].push(h);
     }
+    // Drop windows older than the stored history, which would undercount.
+    const oldest = this.hotspots.reduce((m, h) => Math.min(m, Date.parse(h.time)), now);
+    const brazilDaily = history
+      .filter((_, w) => now - (w + 1) * 24 * H >= oldest - 6 * H)
+      .map((list) => dedupeDaily(list.sort((a, b) => b.time.localeCompare(a.time))).length);
     const out = { municipalities: {}, states: {}, countries: {}, biomes: {} };
     const add = (group, key, w, frp) => {
       const e = (out[group][key] ??= [0, 0, 0]);
@@ -239,7 +247,7 @@ export class Monitor {
       }
     });
     for (const group of Object.values(out)) for (const e of Object.values(group)) e[2] = Math.round(e[2]);
-    return { updated: this.updated.fires ?? null, ...out };
+    return { updated: this.updated.fires ?? null, brazilDaily, ...out };
   }
 
   /** Weather + air quality + fire danger on the coarse grid at `hours` from now. */

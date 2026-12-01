@@ -31,20 +31,21 @@
   </header>
 
   <section class="scoreboard" id="scoreboard" aria-label="Resumo das últimas 24 horas">
-    <div class="side left">
-      <div class="who">Brasil</div>
-      <div class="big"><span id="sb-br-pct">–</span><small>%</small></div>
-      <div class="sub" id="sb-br-n"></div>
+    <div class="sb-block fires">
+      <div class="who">Focos no Brasil · 24h</div>
+      <div class="big" id="sb-fires">–</div>
+      <div class="deltas" id="sb-fire-deltas"></div>
+      <div class="spark" id="sb-spark" role="img" aria-label="Focos únicos por dia, últimos 7 dias"></div>
     </div>
     <div class="middle">
       <h1 class="headline" id="headline">Focos de calor nas últimas 24 horas</h1>
-      <div class="split" id="sb-bar"><div class="a"></div><div class="b"></div></div>
-      <div class="split-foot"><span id="sb-left-note"></span><span id="sb-updated"></span></div>
+      <p class="dek" id="sb-dek"></p>
     </div>
-    <div class="side right">
-      <div class="who">Outros países</div>
-      <div class="big"><span id="sb-ot-pct">–</span><small>%</small></div>
-      <div class="sub" id="sb-ot-n"></div>
+    <div class="sb-block air">
+      <div class="who">Ar e fumaça nas cidades</div>
+      <div class="big"><span id="sb-air">–</span> <small id="sb-air-unit">com ar insalubre</small></div>
+      <div class="deltas" id="sb-air-sub"></div>
+      <div class="worst" id="sb-worst"></div>
     </div>
   </section>
 
@@ -68,12 +69,20 @@
       </section>
 
       <section class="card">
+        <h2>Estados com mais focos</h2>
+        <p class="lede">Participação de cada estado nos focos únicos do Brasil, 24h</p>
+        <div class="share" id="state-share"></div>
+        <div id="state-rank"></div>
+      </section>
+
+      <section class="card">
         <h2>Modelo de previsão</h2>
         <div id="model"></div>
       </section>
 
       <section class="card">
         <h2>Por país e bioma</h2>
+        <p class="lede" id="share-note"></p>
         <div id="countries"></div>
         <h3>Biomas do Brasil</h3>
         <div id="biomes"></div>
@@ -151,6 +160,15 @@
       <section class="card">
         <h2>Alertas ao vivo <span class="badge" id="alert-count">0</span></h2>
         <ul class="alerts" id="alerts"></ul>
+      </section>
+      <section class="card">
+        <h2>Próximas 24 horas</h2>
+        <h3>Onde o fogo pode começar <span class="when" id="next-ignition-day"></span></h3>
+        <p class="note" style="margin:-4px 0 4px">Municípios hoje sem focos, por probabilidade de foco na célula do modelo</p>
+        <ol class="next-list" id="next-ignition"></ol>
+        <h3>Fumaça chegando às cidades</h3>
+        <ol class="next-list" id="next-smoke"></ol>
+        <p class="note">Previsões dos modelos do app (experimentais). Clique para ver no mapa.</p>
       </section>
       <section class="card">
         <h2>Qualidade do ar nas cidades</h2>
