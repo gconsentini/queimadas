@@ -46,7 +46,7 @@ export function createApp({ monitor, alerts, db }) {
     'GET /api/grid': (q) => monitor.gridSnapshot(Math.max(-24, Math.min(Number(q.get('hours') ?? 0), 66))),
     'GET /api/locations': () => ({ locations: monitor.locationSummaries() }),
     'GET /api/predictions/ignition': () => monitor.ignition ?? { days: [] },
-    'GET /api/predictions/smoke': () => monitor.smoke ?? { snapshots: [] },
+    'GET /api/predictions/smoke': () => ({ ...(monitor.smoke ?? { snapshots: [] }), cams: monitor.camsSmoke() }),
     'GET /api/alerts': () => ({ active: alerts.active(), recent: alerts.recent() }),
     'GET /api/point': (q) => {
       const lat = Number(q.get('lat'));

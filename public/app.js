@@ -43,12 +43,12 @@ const METRICS = {
     timed: false,
   },
   fumaca: {
-    label: 'Fumaça das queimadas (PM2,5 do modelo)',
+    label: 'Fumaça e PM2,5 na superfície',
     unit: 'µg/m³',
-    steps: [5, 15, 35, 55, 100],
+    steps: [10, 15, 35, 55, 100],
     colors: [null, '#ddd3dc', '#bba6b8', '#937590', '#6a4a68', '#41283f'],
     dark: [null, '#3a3039', '#574456', '#7a5f78', '#a2829f', '#cdb0ca'],
-    ticks: '5 · 15 · 35 · 55 · 100+ µg/m³',
+    ticks: '10 · 15 · 35 · 55 · 100+ µg/m³',
     agg: 'max',
     timed: true,
   },
@@ -272,8 +272,61 @@ function smokeGrid(snap) {
   return smokeGrids.get(snap);
 }
 
-/** Smoke PM2.5 at any fractional hour, blending the two nearest forecast snapshots. */
+/** CAMS PM2.5 (regional haze included) at any fractional hour: bilinear in space, linear in time. */
+const camsFrames = new WeakMap();
+function camsSampler(hour) {
+  const c = state.smoke?.cams;
+  if (!c?.frames?.length) return null;
+  if (!camsFrames.has(c)) camsFrames.set(c, c.frames.map((f) => Float32Array.from(f, (v) => (v == null ? NaN : v))));
+  const frames = camsFrames.get(c);
+  const x = Math.min(Math.max(hour / (c.hours[1] - c.hours[0] || 3), 0), frames.length - 1);
+  const k0 = Math.floor(x);
+  const k1 = Math.min(k0 + 1, frames.length - 1);
+  const t = x - k0;
+  const nLon = c.lons.length;
+  const nLat = c.lats.length;
+  return (lat, lon) => {
+    const fi = (lat - c.lats[0]) / c.step;
+    const fj = (lon - c.lons[0]) / c.step;
+    if (fi < 0 || fj < 0 || fi > nLat - 1 || fj > nLon - 1) return 0;
+    const i0 = Math.floor(fi);
+    const j0 = Math.floor(fj);
+    const i1 = Math.min(i0 + 1, nLat - 1);
+    const j1 = Math.min(j0 + 1, nLon - 1);
+    const di = fi - i0;
+    const dj = fj - j0;
+    let s = 0;
+    let w = 0;
+    const add = (i, j, ww) => {
+      const k = i * nLon + j;
+      const a = frames[k0][k];
+      if (ww === 0 || Number.isNaN(a)) return;
+      const b = frames[k1][k];
+      s += (Number.isNaN(b) ? a : a + (b - a) * t) * ww;
+      w += ww;
+    };
+    add(i0, j0, (1 - di) * (1 - dj));
+    add(i0, j1, (1 - di) * dj);
+    add(i1, j0, di * (1 - dj));
+    add(i1, j1, di * dj);
+    // Fade out towards the coast rather than ending in a hard edge.
+    return w ? (s / w) * Math.min(1, w * 2) : 0;
+  };
+}
+
+/**
+ * Smoke PM2.5 at any fractional hour: the larger of CAMS (regional haze,
+ * coarse) and the plume model (fresh smoke near active fires, fine).
+ */
 function smokeSampler(hour) {
+  const plume = plumeSampler(hour);
+  const cams = camsSampler(hour);
+  if (!plume || !cams) return plume ?? cams;
+  return (lat, lon) => Math.max(plume(lat, lon), cams(lat, lon));
+}
+
+/** Plume-model smoke at any fractional hour, blending the two nearest forecast snapshots. */
+function plumeSampler(hour) {
   const br = smokeBracket(hour);
   if (!br) return null;
   const { step, bbox } = state.smoke.grid;
@@ -294,18 +347,72 @@ function smokeSampler(hour) {
   };
 }
 
-/** Continuous translucent smoke cloud over the whole map, for a fractional hour. */
+const SMOKE_FLOOR = 10;
+
+/**
+ * Continuous translucent smoke cloud over the whole map, for a fractional hour.
+ * Each forecast frame (plume snapshots, CAMS 3-hour steps) is sampled onto the
+ * overlay's pixels once and cached; a frame of playback then only blends two
+ * cached arrays per source and maps values through a colour lookup table.
+ */
+const OVERLAY_W = 260;
 function smokeOverlay(hour) {
-  const sampler = smokeSampler(hour);
-  if (!sampler) return null;
-  const { bbox } = state.smoke.grid;
-  const spec = METRICS.fumaca;
-  // Colour stops at the scale's breaks, interpolated in between.
-  const stops = spec.steps.map((v, i) => [v, [1, 3, 5].map((k) => parseInt(palette(spec)[i + 1].slice(k, k + 2), 16))]);
-  const W = 320;
+  const sm = state.smoke;
+  if (!sm?.snapshots?.length && !sm?.cams) return null;
+  const bbox = sm.grid?.bbox ?? state.bbox;
+  const W = OVERLAY_W;
   const yN = merc(bbox.north);
   const yS = merc(bbox.south);
   const H = Math.round((W * (yN - yS)) / (((bbox.east - bbox.west) * Math.PI) / 180));
+  const N = W * H;
+  let cache = smokeOverlay.cache;
+  if (cache?.smoke !== sm) {
+    // Pixel centres in lat/lon, shared by every frame.
+    const lat = new Float32Array(H);
+    for (let py = 0; py < H; py++) lat[py] = (Math.atan(Math.sinh(yN - ((py + 0.5) / H) * (yN - yS))) * 180) / Math.PI;
+    const lon = new Float32Array(W);
+    for (let px = 0; px < W; px++) lon[px] = bbox.west + ((px + 0.5) / W) * (bbox.east - bbox.west);
+    cache = smokeOverlay.cache = { smoke: sm, lat, lon, frames: new Map() };
+  }
+  const field = (key, sampler) => {
+    if (!cache.frames.has(key)) {
+      const out = new Float32Array(N);
+      if (sampler) for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) out[py * W + px] = sampler(cache.lat[py], cache.lon[px]);
+      cache.frames.set(key, out);
+    }
+    return cache.frames.get(key);
+  };
+  // Plume model: the two snapshots around the hour.
+  const br = smokeBracket(hour);
+  const pa = br && field(`p${br.a.hours}`, plumeSampler(br.a.hours));
+  const pb = br && field(`p${br.b.hours}`, plumeSampler(br.b.hours));
+  // CAMS: the two 3-hour frames around the hour.
+  const c = sm.cams;
+  const cstep = c ? c.hours[1] - c.hours[0] || 3 : 3;
+  const cx = c ? Math.min(Math.max(hour / cstep, 0), c.frames.length - 1) : 0;
+  const k0 = Math.floor(cx);
+  const k1 = Math.min(k0 + 1, (c?.frames.length ?? 1) - 1);
+  const ca = c && field(`c${k0}`, camsSampler(k0 * cstep));
+  const cb = c && field(`c${k1}`, camsSampler(k1 * cstep));
+  const ct = cx - k0;
+
+  // Colour lookup every 0.5 µg/m³ up to 150, interpolated between the scale's breaks.
+  const spec = METRICS.fumaca;
+  const stops = spec.steps.map((v, i) => [v, [1, 3, 5].map((k) => parseInt(palette(spec)[i + 1].slice(k, k + 2), 16))]);
+  const lut = new Uint8ClampedArray(301 * 4);
+  for (let i = 0; i <= 300; i++) {
+    const v = i / 2;
+    if (v <= SMOKE_FLOOR) continue;
+    let k = 0;
+    while (k < stops.length - 1 && v > stops[k + 1][0]) k++;
+    const [v0, c0] = stops[k];
+    const [v1, c1] = stops[Math.min(k + 1, stops.length - 1)];
+    const t = v1 > v0 ? Math.min(1, Math.max(0, (v - v0) / (v1 - v0))) : 1;
+    for (let ch = 0; ch < 3; ch++) lut[i * 4 + ch] = c0[ch] + (c1[ch] - c0[ch]) * t;
+    // Below ~10 µg/m³ is clean background air: transparent.
+    lut[i * 4 + 3] = 255 * Math.min(0.85, (v - SMOKE_FLOOR) / 30);
+  }
+
   // One canvas and pixel buffer reused across frames, so playback makes no garbage.
   const canvas = (smokeOverlay.canvas ??= document.createElement('canvas'));
   if (canvas.width !== W || canvas.height !== H) {
@@ -315,24 +422,18 @@ function smokeOverlay(hour) {
   }
   const ctx = canvas.getContext('2d');
   const img = (smokeOverlay.img ??= ctx.createImageData(W, H));
-  img.data.fill(0);
-  for (let py = 0; py < H; py++) {
-    const y = yN - ((py + 0.5) / H) * (yN - yS);
-    const lat = (Math.atan(Math.sinh(y)) * 180) / Math.PI;
-    for (let px = 0; px < W; px++) {
-      const v = sampler(lat, bbox.west + ((px + 0.5) / W) * (bbox.east - bbox.west));
-      if (!(v > 2)) continue;
-      let k = 0;
-      while (k < stops.length - 1 && v > stops[k + 1][0]) k++;
-      const [v0, c0] = stops[k];
-      const [v1, c1] = stops[Math.min(k + 1, stops.length - 1)];
-      const t = v1 > v0 ? Math.min(1, Math.max(0, (v - v0) / (v1 - v0))) : 1;
-      const o = (py * W + px) * 4;
-      img.data[o] = c0[0] + (c1[0] - c0[0]) * t;
-      img.data[o + 1] = c0[1] + (c1[1] - c0[1]) * t;
-      img.data[o + 2] = c0[2] + (c1[2] - c0[2]) * t;
-      img.data[o + 3] = 255 * Math.min(0.85, (v - 2) / 30);
-    }
+  const data = img.data;
+  const pf = br?.f ?? 0;
+  for (let i = 0; i < N; i++) {
+    const plume = pa ? pa[i] + (pb[i] - pa[i]) * pf : 0;
+    const cams = ca ? ca[i] + (cb[i] - ca[i]) * ct : 0;
+    const v = plume > cams ? plume : cams;
+    const o = Math.min(300, Math.max(0, Math.round(v * 2))) * 4;
+    const d = i * 4;
+    data[d] = lut[o];
+    data[d + 1] = lut[o + 1];
+    data[d + 2] = lut[o + 2];
+    data[d + 3] = lut[o + 3];
   }
   ctx.putImageData(img, 0, 0);
   return { canvas, bbox };
@@ -483,7 +584,7 @@ function renderLegend() {
       <div class="row"><span class="sq" style="--c:${DOWN()}"></span><b>${fmt(down)}</b> com menos</div>
       <div class="row note" style="margin:0">${fmt(any)} municípios com focos · cor dos estados = tendência</div>`;
   } else if (state.metric === 'fumaca') {
-    extra = state.smoke?.snapshots?.length ? '<div class="note">Modelo de transporte, interpolado entre as previsões · linhas animadas = vento</div>' : '';
+    extra = state.smoke?.snapshots?.length ? '<div class="note">Maior valor entre a previsão CAMS (névoa regional, inclui poluição urbana) e o modelo de plumas dos focos ativos · linhas animadas = vento</div>' : '';
   } else if (state.metric === 'probabilidade') {
     const d = ignitionDay();
     extra = d ? `<div class="note">Para ${new Date(`${d.date}T12:00Z`).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'short' })} · só perto de focos recentes</div>` : '';

@@ -250,6 +250,24 @@ export class Monitor {
     return { updated: this.updated.fires ?? null, brazilDaily, ...out };
   }
 
+  /**
+   * CAMS surface PM2.5 on the coarse grid every 3 hours over the next 48h. CAMS
+   * assimilates satellite aerosol data, so it carries the aged regional haze
+   * that the plume model (fresh smoke from active fires) leaves out.
+   */
+  camsSmoke(now = new Date()) {
+    const hours = [];
+    for (let h = 0; h <= 48; h += 3) hours.push(h);
+    const frames = hours.map((h) => {
+      const k = hourIndex(this.airGrid.times, new Date(now.getTime() + h * H));
+      return this.grid.nodes.map((_, n) => {
+        const v = this.airGrid.series[n]?.pm2_5?.[k];
+        return v == null ? null : Math.round(v * 10) / 10;
+      });
+    });
+    return { lats: this.grid.lats, lons: this.grid.lons, step: this.grid.step, hours, frames };
+  }
+
   /** Weather + air quality + fire danger on the coarse grid at `hours` from now. */
   gridSnapshot(hours = 0) {
     const t = new Date(Date.now() + hours * H);

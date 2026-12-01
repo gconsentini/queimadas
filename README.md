@@ -145,7 +145,7 @@ The defaults use about 6,000 Open-Meteo calls a day, within the free tier (10,00
 | `GET /api/grid?hours=0` | Weather, wind, danger and air quality on the grid, at +N hours |
 | `GET /api/locations` | Cities and watch points: AQI now, 48 h forecast, smoke series, history |
 | `GET /api/predictions/ignition` | Fire probability grids, back-test metrics and coefficients |
-| `GET /api/predictions/smoke` | Smoke concentration snapshots, 0–48 h |
+| `GET /api/predictions/smoke` | Smoke concentration snapshots, 0–48 h; also `cams`, CAMS surface PM2.5 on the grid every 3h for 48h |
 | `GET /api/point?lat=&lon=` | Everything known about one point |
 | `GET /api/alerts`, `GET /api/alerts/stream` | Active and recent alerts, live SSE stream |
 | `GET/POST /api/watchpoints`, `DELETE /api/watchpoints/:id` | Manage watch points |
